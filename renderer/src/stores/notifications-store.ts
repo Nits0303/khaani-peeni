@@ -1,0 +1,82 @@
+import { create } from "zustand";
+import type { NotificationType } from "@renderer/lib/notification-messages";
+import { useAuthStore } from "@renderer/stores/auth-store";
+
+const MAX_NOTIFICATIONS = 50;
+
+export interface AppNotification {
+  id: string;
+  type: NotificationType;
+  message: string;
+  route: string;
+  createdAt: number;
+  isRead: boolean;
+}
+
+const newId = (): string =>
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+const canUserSeeType = (type: NotificationType, permissions: string[]): boolean => {
+  if (type === "KOT_FAILURE") {
+    return permissions.includes("CAN_SEND_KOT");
+  }
+  if (type === "FOOD_READY_AT_PASS") {
+    return permissions.includes("CAN_CREATE_ORDER") || permissions.includes("CAN_MARK_ORDER_COMPLETED");
+  }
+  if (type === "GENERAL") {
+    return true;
+  }
+  return permissions.includes("CAN_CONFIGURE_SETTINGS");
+};
+
+interface NotificationsState {
+  notifications: AppNotification[];
+  addNotification: (input: { type: NotificationType; message: string; route: string }) => void;
+  markAsRead: (id: string) => void;
+  markAllAsRead: () => void;
+  clearAll: () => void;
+}
+
+export const useNotificationsStore = create<NotificationsState>((set) => ({
+  notifications: [],
+
+  addNotification: ({ type, message, route }) => {
+    const permissions = useAuthStore.getState().permissions;
+    if (!canUserSeeType(type, permissions)) {
+      return;
+    }
+    const item: AppNotification = {
+      id: newId(),
+      type,
+      message,
+      route,
+      createdAt: Date.now(),
+      isRead: false,
+    };
+    set((s) => {
+      const next = [item, ...s.notifications];
+      if (next.length > MAX_NOTIFICATIONS) {
+        next.length = MAX_NOTIFICATIONS;
+      }
+      return { notifications: next };
+    });
+  },
+
+  markAsRead: (id) => {
+    set((s) => ({
+      notifications: s.notifications.map((n) => (n.id === id ? { ...n, isRead: true } : n)),
+    }));
+  },
+
+  markAllAsRead: () => {
+    set((s) => ({
+      notifications: s.notifications.map((n) => ({ ...n, isRead: true })),
+    }));
+  },
+
+  clearAll: () => {
+    set({ notifications: [] });
+  },
+}));

@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2021",
+    "module": "ESNext",
+    "lib": ["ES2021", "DOM", "DOM.Iterable"],
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "jsx": "react-jsx",
+    "resolveJsonModule": true,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "baseUrl": ".",
+    "paths": {
+      "@renderer/*": ["renderer/src/*"],
+      "@server/*": ["server/src/*"],
+      "@shared/*": ["shared/src/*"]
+    },
+    "types": ["vite/client"]
+  },
+  "include": ["renderer/src", "shared/src", "vite.config.ts", "vite-plugin-wait-embedded-api.ts", "tailwind.config.cts"]
+}

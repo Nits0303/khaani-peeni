@@ -1,0 +1,90 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1775736126352,
+      "tag": "0000_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1775736126353,
+      "tag": "0001_recipe_internal_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1775736126354,
+      "tag": "0002_orders_delivery_service_date",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1775736126355,
+      "tag": "0003_sprint10_kot_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1775736126356,
+      "tag": "0004_receipt_refunds_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1775736126357,
+      "tag": "0005_kitchen_staff_wastage",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1775736126358,
+      "tag": "0006_sprint14a_recipe_productivity",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1775736126359,
+      "tag": "0007_stock_ledger_ingredient_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1775736126360,
+      "tag": "0008_customers_known_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1775736126361,
+      "tag": "0009_sprint18_sync_conflicts",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1776163200000,
+      "tag": "0010_sprint19_custom_field_values",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1776174300000,
+      "tag": "0011_sprint19_custom_field_values_customers",
+      "breakpoints": true
+    }
+  ]
+}

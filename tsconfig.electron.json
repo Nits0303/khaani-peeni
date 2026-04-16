@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2021",
+    "module": "CommonJS",
+    "lib": ["ES2021"],
+    "moduleResolution": "Node",
+    "strict": true,
+    "outDir": "dist-electron",
+    "rootDir": ".",
+    "sourceMap": true,
+    "resolveJsonModule": true,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "baseUrl": ".",
+    "paths": {
+      "@renderer/*": ["renderer/src/*"],
+      "@server/*": ["server/src/*"],
+      "@shared/*": ["shared/src/*"]
+    },
+    "types": ["node"]
+  },
+  "include": ["main/**/*.ts", "main/**/*.d.ts", "server/src/**/*.ts", "server/src/**/*.d.ts", "shared/src/**/*.ts", "shared/src/**/*.d.ts"]
+}
