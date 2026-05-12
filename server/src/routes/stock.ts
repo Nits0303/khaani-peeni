@@ -14,6 +14,7 @@ import {
   recipeTemplateLines,
   recipeTemplates,
   stockLedger,
+  suppliers,
   users,
   variants,
   wastageLog,
@@ -28,7 +29,7 @@ import { batchReferenceSizeForUnit } from "../lib/stock-batch-reference";
 import { checkPermission } from "../lib/permissions";
 import { emitMenuChanged } from "../lib/menu-events";
 import { recordSyncEvent, recordSyncEventFromRequest } from "../lib/sync-event";
-import { emitToAll } from "../socket/socket-registry";
+import { emitToAll, emitToBranch } from "../socket/socket-registry";
 
 type Tx = Parameters<Parameters<AppDatabase["transaction"]>[0]>[0];
 
@@ -40,7 +41,8 @@ const productionDeductionRecursive = (
   touched: Set<number>,
   deductions: { name: string; quantity: number; unit: string }[],
   inwardIngredientId: number,
-  productionName: string
+  productionName: string,
+  branchId: string | null
 ): void => {
   if (consumeUnits <= 0) {
     return;
@@ -84,6 +86,7 @@ const productionDeductionRecursive = (
       tx
         .insert(stockLedger)
         .values({
+          branchId,
           ingredientId: raw.id,
           ...ingredientSnapshots(raw),
           entryType: "DEDUCTION",
@@ -110,7 +113,8 @@ const productionDeductionRecursive = (
         touched,
         deductions,
         inwardIngredientId,
-        productionName
+        productionName,
+        branchId
       );
     }
   }
@@ -124,10 +128,18 @@ const getUserId = (req: Request): number | null => {
 };
 
 const has = (req: Request, p: string): boolean => Boolean(req.auth?.permissions?.includes(p));
+const requireBranchId = (req: Request, res: Parameters<typeof sendError>[0]): string | null => {
+  const branchId = req.branch?.id;
+  if (!branchId) {
+    sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
+    return null;
+  }
+  return branchId;
+};
 
 const canViewIngredients = (req: Request): boolean => has(req, "ACCESS_STOCK") || has(req, "CAN_LOG_WASTAGE");
 
-const emitStockAlertsForIngredient = (ingredientId: number): void => {
+const emitStockAlertsForIngredient = (ingredientId: number, branchId?: string): void => {
   const db = getDb();
   const ing = db.select().from(ingredients).where(eq(ingredients.id, ingredientId)).get();
   if (!ing) {
@@ -144,7 +156,11 @@ const emitStockAlertsForIngredient = (ingredientId: number): void => {
       low_stock_threshold: ing.lowStockThreshold,
       unit: ing.unit,
     };
-    emitToAll("LOW_STOCK_ALERT", lowPayload);
+    if (branchId) {
+      emitToBranch(branchId, "LOW_STOCK_ALERT", lowPayload);
+    } else {
+      emitToAll("LOW_STOCK_ALERT", lowPayload);
+    }
     recordSyncEvent({
       eventType: "LOW_STOCK_ALERT",
       payload: lowPayload,
@@ -153,14 +169,25 @@ const emitStockAlertsForIngredient = (ingredientId: number): void => {
     });
   }
   if (ing.currentStock < 0) {
-    emitToAll("STOCK_INCONSISTENCY", {
-      ingredient_id: ing.id,
-      ingredient_name: ing.name,
-      ingredientName: ing.name,
-      current_stock: ing.currentStock,
-      currentStock: ing.currentStock,
-      unit: ing.unit,
-    });
+    if (branchId) {
+      emitToBranch(branchId, "STOCK_INCONSISTENCY", {
+        ingredient_id: ing.id,
+        ingredient_name: ing.name,
+        ingredientName: ing.name,
+        current_stock: ing.currentStock,
+        currentStock: ing.currentStock,
+        unit: ing.unit,
+      });
+    } else {
+      emitToAll("STOCK_INCONSISTENCY", {
+        ingredient_id: ing.id,
+        ingredient_name: ing.name,
+        ingredientName: ing.name,
+        current_stock: ing.currentStock,
+        currentStock: ing.currentStock,
+        unit: ing.unit,
+      });
+    }
   }
 };
 
@@ -180,6 +207,10 @@ const clampLedgerRange = (from: string, to: string): { from: string; to: string 
 };
 
 router.get("/ingredients", (req, res) => {
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
   if (!canViewIngredients(req)) {
     sendError(res, 403, "FORBIDDEN", "You do not have permission to perform this action.");
     return;
@@ -189,7 +220,8 @@ router.get("/ingredients", (req, res) => {
   const searchQ = typeof req.query.search === "string" ? req.query.search.trim() : "";
   const sqlite = getSqlite();
   const params: unknown[] = [];
-  const where: string[] = [];
+  const where: string[] = ["i.branch_id = ?"];
+  params.push(branchId);
   if (activeOnly) {
     where.push("i.is_active = 1");
   }
@@ -244,6 +276,10 @@ router.get("/ingredients", (req, res) => {
 });
 
 router.post("/ingredients", (req, res) => {
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
   if (!checkPermission(req, res, "CAN_ADD_STOCK")) {
     return;
   }
@@ -286,7 +322,11 @@ router.post("/ingredients", (req, res) => {
 
   const db = getDb();
   const nameKey = normalizeIngredientNameKey(name);
-  const dup = db.select({ id: ingredients.id }).from(ingredients).where(eq(ingredients.nameKey, nameKey)).get();
+  const dup = db
+    .select({ id: ingredients.id })
+    .from(ingredients)
+    .where(and(eq(ingredients.nameKey, nameKey), eq(ingredients.branchId, branchId)))
+    .get();
   if (dup) {
     sendError(res, 400, "DUPLICATE", "An ingredient with this name already exists (matching is case-insensitive).");
     return;
@@ -304,6 +344,7 @@ router.post("/ingredients", (req, res) => {
       const ins = tx
         .insert(ingredients)
         .values({
+          branchId,
           name,
           nameKey,
           unit,
@@ -322,6 +363,7 @@ router.post("/ingredients", (req, res) => {
         tx
           .insert(stockLedger)
           .values({
+            branchId,
             ingredientId: ins.id,
             ...ingredientSnapshots(ins),
             entryType: "INWARD",
@@ -346,7 +388,7 @@ router.post("/ingredients", (req, res) => {
       return ins;
     });
 
-    emitStockAlertsForIngredient(created.id);
+    emitStockAlertsForIngredient(created.id, req.branch?.id);
     sendSuccess(res, {
       ingredient: {
         id: created.id,
@@ -492,7 +534,7 @@ router.put("/ingredients/:id", (req, res) => {
     },
   });
 
-  emitStockAlertsForIngredient(id);
+  emitStockAlertsForIngredient(id, req.branch?.id);
   sendSuccess(res, {
     ingredient: {
       id: after.id,
@@ -801,6 +843,7 @@ router.post("/ingredients/:id/inward", (req, res) => {
   }
 
   const db = getDb();
+  const branchId = req.branch?.id ?? null;
   type DeductionLine = { name: string; quantity: number; unit: string };
   const deductions: DeductionLine[] = [];
   const touched = new Set<number>();
@@ -821,6 +864,7 @@ router.post("/ingredients/:id/inward", (req, res) => {
       tx
         .insert(stockLedger)
         .values({
+          branchId,
           ingredientId: id,
           ...ingredientSnapshots(ing),
           entryType: "INWARD",
@@ -842,7 +886,7 @@ router.post("/ingredients/:id/inward", (req, res) => {
         .get();
 
       if (internalItem) {
-        productionDeductionRecursive(tx, internalItem.id, qty, userId, touched, deductions, id, ing.name);
+        productionDeductionRecursive(tx, internalItem.id, qty, userId, touched, deductions, id, ing.name, branchId);
       }
 
       insertAuditLog({
@@ -862,7 +906,7 @@ router.post("/ingredients/:id/inward", (req, res) => {
     });
 
     for (const tid of touched) {
-      emitStockAlertsForIngredient(tid);
+      emitStockAlertsForIngredient(tid, req.branch?.id);
     }
 
     sendSuccess(res, {
@@ -899,8 +943,10 @@ router.post("/wastage", (req, res) => {
   const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
   const ingredientId = Number(body.ingredient_id);
   const qty = Number(body.quantity);
-  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
-  const allowedReasons = new Set(["DROPPED", "EXPIRED", "BURNT", "CUSTOMER_RETURN"]);
+  const reasonCode = typeof body.reason === "string" ? body.reason.trim() : "";
+  const reasonDetail =
+    typeof body.reason_detail === "string" ? body.reason_detail.trim().slice(0, 200) : "";
+  const presetReasons = new Set(["DROPPED", "EXPIRED", "BURNT", "CUSTOMER_RETURN", "OTHER"]);
   if (!Number.isInteger(ingredientId)) {
     sendError(res, 400, "VALIDATION_ERROR", "ingredient_id is required.");
     return;
@@ -909,12 +955,18 @@ router.post("/wastage", (req, res) => {
     sendError(res, 400, "VALIDATION_ERROR", "quantity must be greater than zero.");
     return;
   }
-  if (!reason || !allowedReasons.has(reason)) {
+  if (!reasonCode || !presetReasons.has(reasonCode)) {
     sendError(res, 400, "VALIDATION_ERROR", "Invalid wastage reason.");
     return;
   }
+  if (reasonCode === "OTHER" && !reasonDetail) {
+    sendError(res, 400, "VALIDATION_ERROR", "Please describe the reason for wastage.");
+    return;
+  }
+  const reason = reasonCode === "OTHER" ? reasonDetail : reasonCode;
 
   const db = getDb();
+  const branchId = req.branch?.id ?? null;
   const staff = db.select({ name: users.name }).from(users).where(eq(users.id, userId)).get();
 
   try {
@@ -928,6 +980,7 @@ router.post("/wastage", (req, res) => {
       const wl = tx
         .insert(wastageLog)
         .values({
+          branchId,
           ingredientId,
           ...ingredientSnapshots(ing),
           quantity: qty,
@@ -947,6 +1000,7 @@ router.post("/wastage", (req, res) => {
       tx
         .insert(stockLedger)
         .values({
+          branchId,
           ingredientId,
           ...ingredientSnapshots(ing),
           entryType: "WASTAGE",
@@ -976,7 +1030,7 @@ router.post("/wastage", (req, res) => {
       return { updated, wastage: wl };
     });
 
-    emitStockAlertsForIngredient(ingredientId);
+    emitStockAlertsForIngredient(ingredientId, req.branch?.id);
 
     const wastagePayload = {
       ingredient_id: ingredientId,
@@ -989,7 +1043,11 @@ router.post("/wastage", (req, res) => {
       userName: staff?.name ?? "Staff",
       new_current_stock: out.updated.currentStock,
     };
-    emitToAll("WASTAGE_LOGGED", wastagePayload);
+    if (req.branch?.id) {
+      emitToBranch(req.branch.id, "WASTAGE_LOGGED", wastagePayload);
+    } else {
+      emitToAll("WASTAGE_LOGGED", wastagePayload);
+    }
     recordSyncEventFromRequest(req, "WASTAGE_LOGGED", wastagePayload);
 
     sendSuccess(res, {
@@ -1024,6 +1082,8 @@ router.get("/ledger", (req, res) => {
   if (!checkPermission(req, res, "ACCESS_STOCK")) {
     return;
   }
+  const branchId = requireBranchId(req, res);
+  if (!branchId) return;
   const ingredientIdQ = req.query.ingredient_id != null ? Number.parseInt(String(req.query.ingredient_id), 10) : NaN;
   const ingredientFilter = Number.isInteger(ingredientIdQ) ? ingredientIdQ : null;
   const entryTypeRaw = typeof req.query.entry_type === "string" ? req.query.entry_type.trim() : "";
@@ -1045,9 +1105,17 @@ router.get("/ledger", (req, res) => {
   ({ from, to } = clampLedgerRange(from, to));
 
   const sqlite = getSqlite();
+  // Stock-ledger rows carry the originating branch id; the lex form (`"42"`)
+  // and the legacy "42.0" form both have to be matched because some old rows
+  // pre-date migration 0026 (see `branchEqLex` in analytics.ts).
+  const branchIdNorm = String(branchId).replace(/\.0$/, "").trim();
   const params: unknown[] = [];
-  const where: string[] = [`date(sl.created_at) >= date(?)`, `date(sl.created_at) <= date(?)`];
-  params.push(from, to);
+  const where: string[] = [
+    `date(sl.created_at) >= date(?)`,
+    `date(sl.created_at) <= date(?)`,
+    `(sl.branch_id = ? OR sl.branch_id = ?)`,
+  ];
+  params.push(from, to, branchIdNorm, `${branchIdNorm}.0`);
   if (ingredientFilter != null) {
     where.push("sl.ingredient_id = ?");
     params.push(ingredientFilter);
@@ -1124,6 +1192,8 @@ router.get("/ingredients/:id/ledger", (req, res) => {
     sendError(res, 403, "FORBIDDEN", "You do not have permission to perform this action.");
     return;
   }
+  const branchId = requireBranchId(req, res);
+  if (!branchId) return;
   const id = Number.parseInt(req.params.id, 10);
   if (!Number.isInteger(id)) {
     sendError(res, 400, "INVALID_ID", "Invalid ingredient id.");
@@ -1133,7 +1203,12 @@ router.get("/ingredients/:id/ledger", (req, res) => {
   const limit = 20;
   const offset = (page - 1) * limit;
   const sqlite = getSqlite();
-  const countRow = sqlite.prepare(`SELECT COUNT(*) AS c FROM stock_ledger WHERE ingredient_id = ?`).get(id) as { c: number };
+  const branchIdNorm = String(branchId).replace(/\.0$/, "").trim();
+  const countRow = sqlite
+    .prepare(
+      `SELECT COUNT(*) AS c FROM stock_ledger WHERE ingredient_id = ? AND (branch_id = ? OR branch_id = ?)`
+    )
+    .get(id, branchIdNorm, `${branchIdNorm}.0`) as { c: number };
   const total = countRow?.c ?? 0;
   const rows = sqlite
     .prepare(
@@ -1142,11 +1217,11 @@ router.get("/ingredients/:id/ledger", (req, res) => {
               u.name AS performed_by_name
        FROM stock_ledger sl
        INNER JOIN users u ON u.id = sl.performed_by
-       WHERE sl.ingredient_id = ?
+       WHERE sl.ingredient_id = ? AND (sl.branch_id = ? OR sl.branch_id = ?)
        ORDER BY sl.created_at DESC, sl.id DESC
        LIMIT ? OFFSET ?`
     )
-    .all(id, limit, offset) as {
+    .all(id, branchIdNorm, `${branchIdNorm}.0`, limit, offset) as {
     id: number;
     entry_type: string;
     quantity_change: number;
@@ -1185,10 +1260,27 @@ router.get("/ingredient-categories", (req, res) => {
     return;
   }
   const db = getDb();
-  const rows = db.select().from(ingredientCategories).orderBy(asc(ingredientCategories.sortOrder), asc(ingredientCategories.name)).all();
+  const rows = db
+    .select({
+      id: ingredientCategories.id,
+      name: ingredientCategories.name,
+      sortOrder: ingredientCategories.sortOrder,
+      supplierId: ingredientCategories.supplierId,
+      supplierName: suppliers.name,
+    })
+    .from(ingredientCategories)
+    .leftJoin(suppliers, eq(suppliers.id, ingredientCategories.supplierId))
+    .orderBy(asc(ingredientCategories.sortOrder), asc(ingredientCategories.name))
+    .all();
   sendSuccess(
     res,
-    rows.map((r) => ({ id: r.id, name: r.name, sort_order: r.sortOrder }))
+    rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      sort_order: r.sortOrder,
+      supplier_id: r.supplierId,
+      supplier_name: r.supplierName,
+    }))
   );
 });
 
@@ -1199,6 +1291,10 @@ router.post("/ingredient-categories", (req, res) => {
   const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
   const name = typeof body.name === "string" ? toDisplayName(body.name) : "";
   const sortOrder = body.sort_order != null ? Number(body.sort_order) : 0;
+  const supplierId =
+    body.supplier_id === null || body.supplier_id === "" || body.supplier_id === undefined
+      ? null
+      : Number(body.supplier_id);
   if (!name) {
     sendError(res, 400, "VALIDATION_ERROR", "Category name is required.");
     return;
@@ -1207,7 +1303,18 @@ router.post("/ingredient-categories", (req, res) => {
     sendError(res, 400, "VALIDATION_ERROR", "Invalid sort_order.");
     return;
   }
+  if (supplierId !== null && (!Number.isInteger(supplierId) || supplierId <= 0)) {
+    sendError(res, 400, "VALIDATION_ERROR", "Invalid supplier.");
+    return;
+  }
   const db = getDb();
+  if (supplierId !== null) {
+    const supplier = db.select({ id: suppliers.id }).from(suppliers).where(eq(suppliers.id, supplierId)).get();
+    if (!supplier) {
+      sendError(res, 400, "VALIDATION_ERROR", "Selected supplier was not found.");
+      return;
+    }
+  }
   const taken = db
     .select({ id: ingredientCategories.id })
     .from(ingredientCategories)
@@ -1218,12 +1325,16 @@ router.post("/ingredient-categories", (req, res) => {
     return;
   }
   try {
-    const ins = db.insert(ingredientCategories).values({ name, sortOrder: Math.trunc(sortOrder) }).returning().get();
+    const ins = db
+      .insert(ingredientCategories)
+      .values({ name, sortOrder: Math.trunc(sortOrder), supplierId })
+      .returning()
+      .get();
     if (!ins) {
       sendError(res, 500, "SERVER_ERROR", "Could not create category.");
       return;
     }
-    sendSuccess(res, { id: ins.id, name: ins.name, sort_order: ins.sortOrder });
+    sendSuccess(res, { id: ins.id, name: ins.name, sort_order: ins.sortOrder, supplier_id: ins.supplierId });
   } catch (e) {
     console.error("[stock/ingredient-categories POST]", e);
     sendError(res, 500, "SERVER_ERROR", "Could not create category.");
@@ -1246,7 +1357,7 @@ router.patch("/ingredient-categories/:id", (req, res) => {
     sendError(res, 404, "NOT_FOUND", "Category not found.");
     return;
   }
-  const patch: { name?: string; sortOrder?: number } = {};
+  const patch: { name?: string; sortOrder?: number; supplierId?: number | null } = {};
   if (typeof body.name === "string") {
     const n = toDisplayName(body.name);
     if (!n) {
@@ -1272,13 +1383,30 @@ router.patch("/ingredient-categories/:id", (req, res) => {
     }
     patch.sortOrder = Math.trunc(so);
   }
+  if (body.supplier_id !== undefined) {
+    if (body.supplier_id === null || body.supplier_id === "") {
+      patch.supplierId = null;
+    } else {
+      const sid = Number(body.supplier_id);
+      if (!Number.isInteger(sid) || sid <= 0) {
+        sendError(res, 400, "VALIDATION_ERROR", "Invalid supplier.");
+        return;
+      }
+      const supplier = db.select({ id: suppliers.id }).from(suppliers).where(eq(suppliers.id, sid)).get();
+      if (!supplier) {
+        sendError(res, 400, "VALIDATION_ERROR", "Selected supplier was not found.");
+        return;
+      }
+      patch.supplierId = sid;
+    }
+  }
   if (Object.keys(patch).length === 0) {
-    sendSuccess(res, { id: prev.id, name: prev.name, sort_order: prev.sortOrder });
+    sendSuccess(res, { id: prev.id, name: prev.name, sort_order: prev.sortOrder, supplier_id: prev.supplierId });
     return;
   }
   db.update(ingredientCategories).set(patch).where(eq(ingredientCategories.id, id)).run();
   const after = db.select().from(ingredientCategories).where(eq(ingredientCategories.id, id)).get();
-  sendSuccess(res, { id: after!.id, name: after!.name, sort_order: after!.sortOrder });
+  sendSuccess(res, { id: after!.id, name: after!.name, sort_order: after!.sortOrder, supplier_id: after!.supplierId });
 });
 
 router.get("/recipe-templates", (req, res) => {

@@ -28,6 +28,12 @@ const canUserSeeType = (type: NotificationType, permissions: string[]): boolean 
   if (type === "GENERAL") {
     return true;
   }
+  if (type === "WARNING_ISSUED") {
+    return true;
+  }
+  if (type === "LEAVE_REQUESTED") {
+    return permissions.includes("CAN_MANAGE_LEAVE_REQUESTS");
+  }
   return permissions.includes("CAN_CONFIGURE_SETTINGS");
 };
 

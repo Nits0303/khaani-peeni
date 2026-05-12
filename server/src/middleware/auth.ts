@@ -49,6 +49,13 @@ export const authMiddleware = (req: Request, res: Response, next: NextFunction):
   }
 
   const freshPermissions = getPermissionsForRole(payload.roleId);
-  req.auth = { ...payload, permissions: freshPermissions };
+  req.auth = {
+    ...payload,
+    branchId: typeof payload.branchId === "string" ? payload.branchId : null,
+    branchCode: typeof payload.branchCode === "string" ? payload.branchCode : null,
+    branchName: typeof payload.branchName === "string" ? payload.branchName : null,
+    isSuperAdmin: payload.isSuperAdmin === true,
+    permissions: freshPermissions,
+  };
   next();
 };

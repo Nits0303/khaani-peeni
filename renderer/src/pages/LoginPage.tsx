@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Eye, EyeOff, Loader2, Lock, Soup, User } from "lucide-react";
+import { Building2, Eye, EyeOff, Loader2, Lock, Soup, User } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Label } from "@renderer/components/ui/label";
@@ -21,6 +21,7 @@ export const LoginPage = (): JSX.Element => {
   const pinStaff = useBootstrapStore((s) => s.pinStaff);
 
   const [username, setUsername] = useState("");
+  const [branchCode, setBranchCode] = useState("");
   const [password, setPassword] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -33,6 +34,14 @@ export const LoginPage = (): JSX.Element => {
   const [pinDigits, setPinDigits] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinShake, setPinShake] = useState(false);
+  const [pendingSuperAdminAuth, setPendingSuperAdminAuth] = useState<{
+    token: string;
+    user: UserProfile;
+    permissions: string[];
+  } | null>(null);
+  const [branches, setBranches] = useState<
+    { id: string; name: string; code: string; address?: string | null; isActive: number }[]
+  >([]);
 
   useEffect(() => {
     const state = location.state as { setupMessage?: string } | null;
@@ -70,13 +79,25 @@ export const LoginPage = (): JSX.Element => {
         token: string;
         user: UserProfile;
         permissions: string[];
-      }>("/api/auth/login", { username, password });
+      }>("/api/auth/login", { branch_code: branchCode, username, password });
+      if (data.user.isSuperAdmin) {
+        const branchData = await apiGet<{
+          branches: { id: string; name: string; code: string; address?: string | null; isActive: number }[];
+        }>("/api/branches", data.token);
+        setBranches((branchData.branches ?? []).filter((b) => b.isActive === 1));
+        setPendingSuperAdminAuth(data);
+        return;
+      }
       login(data.token, data.user, data.permissions);
       navigate(getDefaultAuthenticatedPath(data.permissions), { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.code === "ACCOUNT_DEACTIVATED") {
           setError("This account has been deactivated. Please contact your administrator.");
+        } else if (err.code === "BRANCH_CODE_REQUIRED") {
+          setError("Branch code is required for staff login.");
+        } else if (err.code === "BRANCH_INACTIVE") {
+          setError("This branch is currently inactive. Please contact your system administrator.");
         } else if (err.code === "INVALID_CREDENTIALS") {
           setError("Invalid username or password. Please try again.");
         } else {
@@ -138,6 +159,78 @@ export const LoginPage = (): JSX.Element => {
 
   const selectedStaff = pinStaff.find((s) => s.id === pinUserId);
 
+  const switchBranch = async (targetBranchId: string | null): Promise<void> => {
+    if (!pendingSuperAdminAuth) {
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const switched = await apiPost<{
+        token: string;
+        user: UserProfile;
+        permissions: string[];
+      }>(
+        "/api/auth/switch-branch",
+        { target_branch_id: targetBranchId },
+        pendingSuperAdminAuth.token
+      );
+      login(switched.token, switched.user, switched.permissions);
+      if (targetBranchId) {
+        window.location.assign("/");
+      } else {
+        window.location.assign("/settings/branches");
+      }
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError("Something went wrong. Please try again.");
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (pendingSuperAdminAuth) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-bg-page px-4 py-10">
+        <div className="w-full max-w-3xl rounded-xl border border-bg-modal bg-bg-card p-8 shadow-lg">
+          <h2 className="text-xl font-semibold text-fg-white">Select Branch</h2>
+          <p className="mt-1 text-sm text-fg-muted">Choose an active branch to continue, or enter global branch management mode.</p>
+          <div className="mt-5 grid gap-3 sm:grid-cols-2">
+            {branches.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => void switchBranch(b.id)}
+                className="rounded-lg border border-bg-modal bg-bg-page p-4 text-left hover:bg-bg-modal/40"
+                disabled={loading}
+              >
+                <div className="flex items-center gap-2">
+                  <Building2 className="h-4 w-4 text-accent" />
+                  <span className="font-medium text-fg-white">{b.name}</span>
+                  <span className="rounded bg-fg-blue/20 px-2 py-0.5 text-[10px] font-semibold text-fg-blue">{b.code}</span>
+                </div>
+                <p className="mt-2 text-xs text-fg-muted">{b.address || "No address provided"}</p>
+              </button>
+            ))}
+          </div>
+          {error && <p className="mt-4 text-sm text-fg-red">{error}</p>}
+          <Button
+            type="button"
+            className="mt-5"
+            variant="secondary"
+            disabled={loading}
+            onClick={() => void switchBranch(null)}
+          >
+            Go to Branch Management
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-bg-page px-4 py-10">
       <div className="w-full max-w-md rounded-xl border border-bg-modal bg-bg-card p-8 shadow-lg">
@@ -159,6 +252,17 @@ export const LoginPage = (): JSX.Element => {
 
           <TabsContent value="password">
             <form onSubmit={(e) => void onPasswordLogin(e)} className="mt-6 space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="branchCode">Branch Code</Label>
+                <Input
+                  id="branchCode"
+                  placeholder="e.g. MAIN, AMD"
+                  value={branchCode}
+                  onChange={(e) => setBranchCode(e.target.value.toUpperCase())}
+                  maxLength={6}
+                  autoComplete="off"
+                />
+              </div>
               <div className="space-y-2">
                 <Label htmlFor="user">Username</Label>
                 <div className="relative">

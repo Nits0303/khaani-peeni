@@ -6,6 +6,7 @@ import { Input } from "@renderer/components/ui/input";
 import { ConfirmationModal } from "@renderer/components/modals/ConfirmationModal";
 import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@renderer/lib/api";
 import { formatMoney } from "@renderer/lib/format-money";
+import { formatTableLabel } from "@renderer/lib/format-table-name";
 import { useOrdersStore, type PosContext, type StagedLineItem } from "@renderer/stores/orders-store";
 import { useSettingsStore } from "@renderer/stores/settings-store";
 import { useToast } from "@renderer/hooks/useToast";
@@ -138,7 +139,7 @@ export const AddToListModal = ({
 
   const headerTitle = useMemo(() => {
     if (posContext.orderType === "DINE_IN") {
-      return posContext.tableName ? `Table ${posContext.tableName}` : "Dine-in";
+      return formatTableLabel(posContext.tableName);
     }
     if (posContext.orderType === "DELIVERY") {
       return posContext.customerName?.trim() || "Delivery Order";
@@ -591,7 +592,7 @@ function StagedRowEditor({
         {confirmRemove ? (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-fg-muted">
             <span>Are you sure? Remove</span>
-            <Button type="button" size="sm" className="bg-red-600 text-white hover:bg-red-700" onClick={onRemove}>
+            <Button type="button" size="sm" className="bg-fg-red text-white hover:brightness-110" onClick={onRemove}>
               Remove
             </Button>
             <Button type="button" size="sm" variant="ghost" onClick={onToggleConfirmRemove}>

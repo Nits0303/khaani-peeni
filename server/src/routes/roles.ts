@@ -32,6 +32,12 @@ export const KNOWN_PERMISSIONS = new Set([
   "CAN_MANAGE_STAFF",
   "CAN_MANAGE_ROLES",
   "CAN_CONFIGURE_SETTINGS",
+  "CAN_MANAGE_STAFF_ATTENDANCE",
+  "CAN_MANAGE_LEAVE_REQUESTS",
+  "CAN_CREATE_WARNING",
+  "CAN_MANAGE_TABLES",
+  "CAN_MANAGE_NOTICES",
+  "CAN_VIEW_AUDIT_LOGS",
 ]);
 
 const normalizePermissions = (raw: unknown): string[] | null => {
@@ -61,6 +67,7 @@ const loadRolePayload = (
 ): {
   id: number;
   name: string;
+  roleKey: string | null;
   isDefault: number;
   createdAt: string;
   permissions: string[];
@@ -93,6 +100,7 @@ const loadRolePayload = (
   return {
     id: role.id,
     name: role.name,
+    roleKey: role.roleKey ?? null,
     isDefault: role.isDefault,
     createdAt: role.createdAt,
     permissions: perms,

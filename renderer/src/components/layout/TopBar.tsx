@@ -2,6 +2,7 @@ import {
   AlertOctagon,
   AlertTriangle,
   Bell,
+  CalendarClock,
   GitMerge,
   Info,
   Trash2,
@@ -26,6 +27,8 @@ const iconForType = (type: NotificationType): JSX.Element => {
   switch (type) {
     case "LOW_STOCK_ALERT":
       return <AlertTriangle className="h-4 w-4 text-fg-yellow" />;
+    case "WARNING_ISSUED":
+      return <AlertTriangle className="h-4 w-4 text-fg-red" />;
     case "WASTAGE_LOGGED":
       return <Trash2 className="h-4 w-4 text-fg-muted" />;
     case "KOT_FAILURE":
@@ -34,6 +37,8 @@ const iconForType = (type: NotificationType): JSX.Element => {
       return <AlertOctagon className="h-4 w-4 text-fg-red" />;
     case "SYNC_CONFLICT":
       return <GitMerge className="h-4 w-4 text-fg-blue" />;
+    case "LEAVE_REQUESTED":
+      return <CalendarClock className="h-4 w-4 text-fg-yellow" />;
     case "GENERAL":
     case "CANCELLATION_STOCK_REVERSAL":
       return <Info className="h-4 w-4 text-fg-blue" />;
@@ -259,14 +264,14 @@ export const TopBar = (): JSX.Element => {
   );
 
   return (
-    <header className="flex h-20 shrink-0 items-center border-b border-bg-modal bg-bg-card px-6">
+    <header className="flex h-14 shrink-0 items-center border-b border-bg-modal bg-bg-card px-4">
       {showOutletInHeader ? (
         <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 sm:gap-4">
-          <h2 className="min-w-0 truncate justify-self-start text-2xl font-semibold text-fg-yellow">
+          <h2 className="min-w-0 truncate justify-self-start text-xl font-semibold text-fg-yellow">
             {currentRouteLabel}
           </h2>
           <p
-            className="max-w-[min(38vw,20rem)] min-w-0 shrink truncate text-center text-base font-medium text-fg-white sm:max-w-[min(42vw,24rem)]"
+            className="max-w-[min(38vw,20rem)] min-w-0 shrink truncate text-center text-sm font-medium text-fg-white sm:max-w-[min(42vw,24rem)]"
             title={shopName ?? undefined}
           >
             {shopName}
@@ -275,7 +280,7 @@ export const TopBar = (): JSX.Element => {
         </div>
       ) : (
         <>
-          <h2 className="min-w-0 flex-1 truncate pr-4 text-2xl font-semibold text-fg-yellow">{currentRouteLabel}</h2>
+          <h2 className="min-w-0 flex-1 truncate pr-4 text-xl font-semibold text-fg-yellow">{currentRouteLabel}</h2>
           {actions}
         </>
       )}

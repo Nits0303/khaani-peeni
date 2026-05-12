@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
-export type AnalyticsTab = "summary" | "sales" | "operational" | "financial" | "inventory";
+export type AnalyticsTab = "summary" | "sales" | "operational" | "financial" | "inventory" | "banquet";
 
 export type DatePreset = "TODAY" | "YESTERDAY" | "LAST_7" | "THIS_MONTH" | "CUSTOM";
 
@@ -17,6 +17,8 @@ export const analyticsFilterKey = (p: {
 
 type UnknownRecord = Record<string, unknown>;
 
+export type ExportFormat = "csv" | "pdf";
+
 export interface AnalyticsStoreState {
   activeTab: AnalyticsTab;
   dateFrom: string;
@@ -24,12 +26,15 @@ export interface AnalyticsStoreState {
   datePreset: DatePreset;
   orderType: OrderTypeFilter;
   paymentStatus: PaymentFilter;
+  /** Last-chosen export format per session — remembered so the split-button label sticks. */
+  exportFormatPref: ExportFormat;
   /** In-memory cache of API payloads keyed by `analyticsFilterKey` + section. */
   dataByKey: Record<string, UnknownRecord>;
   setTab: (tab: AnalyticsTab) => void;
   setDateRange: (from: string, to: string, preset: DatePreset) => void;
   setOrderType: (t: OrderTypeFilter) => void;
   setPaymentStatus: (p: PaymentFilter) => void;
+  setExportFormatPref: (f: ExportFormat) => void;
   setData: (filterKey: string, section: string, payload: UnknownRecord) => void;
   clearDataCache: () => void;
 }
@@ -90,11 +95,13 @@ export const useAnalyticsStore = create<AnalyticsStoreState>()(
       datePreset: "TODAY",
       orderType: "ALL",
       paymentStatus: "ALL",
+      exportFormatPref: "csv",
       dataByKey: {},
       setTab: (tab) => set({ activeTab: tab }),
       setDateRange: (dateFrom, dateTo, datePreset) => set({ dateFrom, dateTo, datePreset }),
       setOrderType: (orderType) => set({ orderType }),
       setPaymentStatus: (paymentStatus) => set({ paymentStatus }),
+      setExportFormatPref: (exportFormatPref) => set({ exportFormatPref }),
       setData: (filterKey, section, payload) =>
         set((s) => ({
           dataByKey: {
@@ -114,6 +121,7 @@ export const useAnalyticsStore = create<AnalyticsStoreState>()(
         datePreset: s.datePreset,
         orderType: s.orderType,
         paymentStatus: s.paymentStatus,
+        exportFormatPref: s.exportFormatPref,
       }),
     }
   )

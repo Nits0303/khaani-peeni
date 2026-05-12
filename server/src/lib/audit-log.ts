@@ -3,6 +3,7 @@ import { auditLogs } from "../db/schema";
 
 export const insertAuditLog = (params: {
   userId: number | null;
+  branchId?: string | null;
   action: string;
   entityType: string;
   entityId: number | null;
@@ -13,6 +14,7 @@ export const insertAuditLog = (params: {
   db.insert(auditLogs)
     .values({
       userId: params.userId,
+      branchId: params.branchId ?? null,
       action: params.action,
       entityType: params.entityType,
       entityId: params.entityId,

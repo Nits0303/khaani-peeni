@@ -7,12 +7,14 @@ export const ingredientCategories = sqliteTable("ingredient_categories", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   name: text("name").notNull().unique(),
   sortOrder: integer("sort_order").notNull().default(0),
+  supplierId: integer("supplier_id"),
 });
 
 export const ingredients = sqliteTable(
   "ingredients",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    branchId: text("branch_id"),
     name: text("name").notNull(),
     /** Normalized for uniqueness: trim, lowercase, collapsed spaces (see `normalizeIngredientNameKey`). */
     nameKey: text("name_key").notNull(),
@@ -105,6 +107,7 @@ export const stockLedger = sqliteTable(
   "stock_ledger",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    branchId: text("branch_id"),
     ingredientId: integer("ingredient_id").references(() => ingredients.id, { onDelete: "set null" }),
     /** Preserved when the ingredient row is deleted (join uses live name while id is set). */
     ingredientNameSnapshot: text("ingredient_name_snapshot"),
@@ -130,6 +133,7 @@ export const wastageLog = sqliteTable(
   "wastage_log",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    branchId: text("branch_id"),
     ingredientId: integer("ingredient_id").references(() => ingredients.id, { onDelete: "set null" }),
     ingredientNameSnapshot: text("ingredient_name_snapshot"),
     ingredientUnitSnapshot: text("ingredient_unit_snapshot"),

@@ -13,6 +13,7 @@ import {
 } from "@renderer/components/ui/dropdown-menu";
 import { Input } from "@renderer/components/ui/input";
 import { Label } from "@renderer/components/ui/label";
+import { DatePicker } from "@renderer/components/ui/date-picker";
 import { Sheet, SheetContent } from "@renderer/components/ui/sheet";
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, getApiErrorMessage } from "@renderer/lib/api";
 import { formatStockDisplay, stockStatusForRow } from "@renderer/lib/stock-display";
@@ -21,8 +22,10 @@ import { useAuthStore } from "@renderer/stores/auth-store";
 import { useUIStore } from "@renderer/stores/ui-store";
 import { useToast } from "@renderer/hooks/useToast";
 import { cn } from "@renderer/lib/utils";
+import { SuppliersTab } from "./SuppliersTab";
+import { PurchaseOrdersTab } from "./PurchaseOrdersTab";
 
-type TabKey = "live" | "ledger";
+type TabKey = "live" | "ledger" | "suppliers" | "purchase_orders";
 
 interface IngredientRow {
   id: number;
@@ -34,6 +37,12 @@ interface IngredientRow {
   low_stock_threshold: number;
   is_active: boolean;
   last_updated: string | null;
+}
+
+interface StockSupplierOption {
+  id: number;
+  name: string;
+  is_active: boolean;
 }
 
 interface LedgerEntry {
@@ -57,6 +66,7 @@ const WASTAGE_REASONS: { value: string; label: string }[] = [
   { value: "EXPIRED", label: "Expired — Item past its usable date" },
   { value: "BURNT", label: "Burnt — Overcooked or burnt during preparation" },
   { value: "CUSTOMER_RETURN", label: "Customer return — Item returned by customer and cannot be reused" },
+  { value: "OTHER", label: "Other — describe below" },
 ];
 
 const UNITS = ["grams", "ml", "pcs", "kg", "litre"] as const;
@@ -70,8 +80,29 @@ function useDebounced<T>(value: T, ms: number): T {
   return d;
 }
 
+/**
+ * SQLite `datetime('now')` returns `YYYY-MM-DD HH:MM:SS` (UTC) without an explicit
+ * timezone marker. JS `Date` parses such strings as local time, which makes ledger
+ * rows look like they happened hours in the past for any non-UTC outlet (e.g. IST
+ * sees a freshly-recorded inward as "5 hours ago"). Normalise to ISO-with-Z so the
+ * timestamp is always read as UTC before formatting.
+ */
+function parseLedgerTimestamp(raw: string): Date {
+  if (!raw) {
+    return new Date(NaN);
+  }
+  if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw)) {
+    return new Date(raw);
+  }
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(raw)) {
+    return new Date(`${raw.replace(" ", "T")}Z`);
+  }
+  return new Date(raw);
+}
+
 function formatRelativeLedgerTime(iso: string): string {
-  const t = new Date(iso).getTime();
+  const d = parseLedgerTimestamp(iso);
+  const t = d.getTime();
   if (Number.isNaN(t)) {
     return iso;
   }
@@ -90,7 +121,7 @@ function formatRelativeLedgerTime(iso: string): string {
   }
   const days = Math.floor(hr / 24);
   if (days === 1) {
-    return `Yesterday at ${new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso))}`;
+    return `Yesterday at ${new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false }).format(d)}`;
   }
   return new Intl.DateTimeFormat(undefined, {
     day: "2-digit",
@@ -98,7 +129,7 @@ function formatRelativeLedgerTime(iso: string): string {
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
-  }).format(new Date(iso));
+  }).format(d);
 }
 
 function referenceLabel(refType: string | null, refId: number | null): string {
@@ -234,7 +265,10 @@ export const StockModulePage = (): JSX.Element => {
   const [editActive, setEditActive] = useState(true);
   const [editCategoryId, setEditCategoryId] = useState("");
 
-  const [ingredientCategories, setIngredientCategories] = useState<{ id: number; name: string; sort_order: number }[]>([]);
+  const [ingredientCategories, setIngredientCategories] = useState<
+    { id: number; name: string; sort_order: number; supplier_id?: number | null; supplier_name?: string | null }[]
+  >([]);
+  const [supplierOptions, setSupplierOptions] = useState<StockSupplierOption[]>([]);
   const [starterOpen, setStarterOpen] = useState(false);
 
   const [categoryDialog, setCategoryDialog] = useState<
@@ -244,6 +278,7 @@ export const StockModulePage = (): JSX.Element => {
   >(null);
   const [categoryDialogName, setCategoryDialogName] = useState("");
   const [categoryDialogSort, setCategoryDialogSort] = useState("");
+  const [categoryDialogSupplierId, setCategoryDialogSupplierId] = useState("");
   const [categoryDialogBusy, setCategoryDialogBusy] = useState(false);
 
   const [draggingIngredientId, setDraggingIngredientId] = useState<number | null>(null);
@@ -266,6 +301,7 @@ export const StockModulePage = (): JSX.Element => {
   const [wIngredient, setWIngredient] = useState<IngredientRow | null>(null);
   const [wQty, setWQty] = useState("");
   const [wReason, setWReason] = useState("");
+  const [wOtherDetail, setWOtherDetail] = useState("");
 
   const [ledgerIngredientId, setLedgerIngredientId] = useState<string>("all");
   const [ledgerTypes, setLedgerTypes] = useState<Set<string>>(
@@ -312,7 +348,15 @@ export const StockModulePage = (): JSX.Element => {
         token
       );
       setIngredientCategories(
-        Array.isArray(rows) ? rows.map((r) => ({ id: r.id, name: r.name, sort_order: r.sort_order ?? 0 })) : []
+        Array.isArray(rows)
+          ? rows.map((r) => ({
+              id: r.id,
+              name: r.name,
+              sort_order: r.sort_order ?? 0,
+              supplier_id: (r as { supplier_id?: number | null }).supplier_id ?? null,
+              supplier_name: (r as { supplier_name?: string | null }).supplier_name ?? null,
+            }))
+          : []
       );
     } catch {
       setIngredientCategories([]);
@@ -322,6 +366,22 @@ export const StockModulePage = (): JSX.Element => {
   useEffect(() => {
     void fetchIngredientCategories();
   }, [fetchIngredientCategories]);
+
+  const fetchSupplierOptions = useCallback(async (): Promise<void> => {
+    if (!token || !canAddStock) {
+      return;
+    }
+    try {
+      const res = await apiGet<{ suppliers: StockSupplierOption[] }>("/api/stock/suppliers?active_only=true", token);
+      setSupplierOptions(res.suppliers ?? []);
+    } catch {
+      setSupplierOptions([]);
+    }
+  }, [token, canAddStock]);
+
+  useEffect(() => {
+    void fetchSupplierOptions();
+  }, [fetchSupplierOptions]);
 
   /** While dragging an ingredient, auto-scroll the category list (and page) when the pointer sits near top/bottom edges. */
   useEffect(() => {
@@ -422,9 +482,7 @@ export const StockModulePage = (): JSX.Element => {
   /** Ingredients matching search + inactive filter (not yet grouped). */
   const searchFilteredLive = useMemo(() => {
     let list = ingredients;
-    if (!showInactive) {
-      list = list.filter((r) => r.is_active);
-    }
+    list = showInactive ? list.filter((r) => !r.is_active) : list.filter((r) => r.is_active);
     if (debouncedLiveSearch) {
       list = list.filter((r) => r.name.toLowerCase().includes(debouncedLiveSearch));
     }
@@ -568,18 +626,22 @@ export const StockModulePage = (): JSX.Element => {
     setCategoryDialog({ mode: "add" });
     setCategoryDialogName("");
     setCategoryDialogSort(String(maxSo + 10));
+    setCategoryDialogSupplierId("");
   };
 
   const openRenameCategoryDialog = (id: number, currentName: string): void => {
+    const current = ingredientCategories.find((c) => c.id === id);
     setCategoryDialog({ mode: "rename", id, currentName });
     setCategoryDialogName(currentName);
     setCategoryDialogSort("");
+    setCategoryDialogSupplierId(current?.supplier_id != null ? String(current.supplier_id) : "");
   };
 
   const closeCategoryDialog = (): void => {
     setCategoryDialog(null);
     setCategoryDialogName("");
     setCategoryDialogSort("");
+    setCategoryDialogSupplierId("");
     setCategoryDialogBusy(false);
   };
 
@@ -645,13 +707,24 @@ export const StockModulePage = (): JSX.Element => {
         const so = Number.parseInt(categoryDialogSort, 10);
         await apiPost(
           "/api/stock/ingredient-categories",
-          { name, sort_order: Number.isFinite(so) ? so : 0 },
+          {
+            name,
+            sort_order: Number.isFinite(so) ? so : 0,
+            supplier_id: categoryDialogSupplierId ? Number.parseInt(categoryDialogSupplierId, 10) : null,
+          },
           token
         );
         showSuccess("Category created. Use Add in this category or edit an ingredient to assign it.");
         await fetchIngredientCategories();
       } else {
-        await apiPatch(`/api/stock/ingredient-categories/${categoryDialog.id}`, { name }, token);
+        await apiPatch(
+          `/api/stock/ingredient-categories/${categoryDialog.id}`,
+          {
+            name,
+            supplier_id: categoryDialogSupplierId ? Number.parseInt(categoryDialogSupplierId, 10) : null,
+          },
+          token
+        );
         setIngredients((prev) =>
           prev.map((r) => (r.category_id === categoryDialog.id ? { ...r, category_name: name } : r))
         );
@@ -870,6 +943,10 @@ export const StockModulePage = (): JSX.Element => {
     if (!token || !wIngredient || !wReason) {
       return;
     }
+    if (wReason === "OTHER" && !wOtherDetail.trim()) {
+      showError("Please describe the reason for wastage.");
+      return;
+    }
     const q = Number.parseFloat(wQty);
     if (!Number.isFinite(q) || q <= 0) {
       showError("Enter a valid quantity.");
@@ -878,7 +955,12 @@ export const StockModulePage = (): JSX.Element => {
     try {
       await apiPost(
         "/api/stock/wastage",
-        { ingredient_id: wIngredient.id, quantity: q, reason: wReason },
+        {
+          ingredient_id: wIngredient.id,
+          quantity: q,
+          reason: wReason,
+          ...(wReason === "OTHER" ? { reason_detail: wOtherDetail.trim().slice(0, 200) } : {}),
+        },
         token
       );
       showSuccess("Wastage logged successfully.");
@@ -886,6 +968,7 @@ export const StockModulePage = (): JSX.Element => {
       setWSearch("");
       setWQty("");
       setWReason("");
+      setWOtherDetail("");
       void fetchIngredients();
     } catch (e) {
       showError(e instanceof ApiError ? e.message : "Could not log wastage.");
@@ -898,8 +981,8 @@ export const StockModulePage = (): JSX.Element => {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-bold text-accent">Stock</h1>
+      {/* Page title removed — it's already shown in the global TopBar (`Stock`). Only the tab switcher is kept. */}
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <div className="flex gap-2 border-b border-bg-modal pb-1">
           {accessStock ? (
             <button
@@ -923,8 +1006,40 @@ export const StockModulePage = (): JSX.Element => {
           >
             Stock Ledger
           </button>
+          {canAddStock ? (
+            <>
+              <button
+                type="button"
+                className={cn(
+                  "rounded px-3 py-1.5 text-sm font-medium",
+                  tab === "suppliers" ? "bg-accent text-bg-page" : "text-fg-muted hover:text-fg-white"
+                )}
+                onClick={() => setTab("suppliers")}
+              >
+                Suppliers
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  "rounded px-3 py-1.5 text-sm font-medium",
+                  tab === "purchase_orders" ? "bg-accent text-bg-page" : "text-fg-muted hover:text-fg-white"
+                )}
+                onClick={() => setTab("purchase_orders")}
+              >
+                Purchase Orders
+              </button>
+            </>
+          ) : null}
         </div>
-      </header>
+      </div>
+
+      {tab === "suppliers" && canAddStock ? (
+        <SuppliersTab canManage={canAddStock} />
+      ) : null}
+
+      {tab === "purchase_orders" && canAddStock ? (
+        <PurchaseOrdersTab canManage={canAddStock} />
+      ) : null}
 
       {tab === "live" && accessStock ? (
         <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -984,7 +1099,9 @@ export const StockModulePage = (): JSX.Element => {
                   </div>
                 ) : debouncedLiveSearch ? (
                   <p>No ingredients match your search across any category. Try another term or clear the search.</p>
-                ) : !showInactive && ingredients.every((r) => !r.is_active) ? (
+                ) : showInactive ? (
+                  <p>No inactive ingredients found.</p>
+                ) : ingredients.every((r) => !r.is_active) ? (
                   <p>All ingredients are inactive. Turn on &quot;Show Inactive&quot; to see them.</p>
                 ) : (
                   <p>No ingredients to display.</p>
@@ -1239,8 +1356,8 @@ export const StockModulePage = (): JSX.Element => {
       ) : null}
 
       {tab === "ledger" ? (
-        <div className="space-y-8">
-          <section>
+        <div className="flex min-h-0 flex-1 flex-col gap-8">
+          <section className="shrink-0">
             <h2 className="mb-3 text-lg font-semibold text-fg-yellow">Log Wastage</h2>
             <div className="max-w-xl space-y-3 rounded-xl border border-bg-modal bg-bg-card p-4">
               {!wIngredient ? (
@@ -1312,7 +1429,12 @@ export const StockModulePage = (): JSX.Element => {
                 <select
                   className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm text-fg-white"
                   value={wReason}
-                  onChange={(e) => setWReason(e.target.value)}
+                  onChange={(e) => {
+                    setWReason(e.target.value);
+                    if (e.target.value !== "OTHER") {
+                      setWOtherDetail("");
+                    }
+                  }}
                 >
                   <option value="">Select reason…</option>
                   {WASTAGE_REASONS.map((r) => (
@@ -1322,10 +1444,28 @@ export const StockModulePage = (): JSX.Element => {
                   ))}
                 </select>
               </div>
+              {wReason === "OTHER" ? (
+                <div>
+                  <Label>Describe the reason</Label>
+                  <Input
+                    value={wOtherDetail}
+                    maxLength={200}
+                    onChange={(e) => setWOtherDetail(e.target.value)}
+                    placeholder="Up to 200 characters"
+                    className="mt-1 bg-bg-page"
+                  />
+                </div>
+              ) : null}
               <Button
                 type="button"
                 className="bg-fg-red text-white hover:brightness-110"
-                disabled={!wIngredient || !wReason || !Number.parseFloat(wQty) || Number.parseFloat(wQty) <= 0}
+                disabled={
+                  !wIngredient ||
+                  !wReason ||
+                  !Number.parseFloat(wQty) ||
+                  Number.parseFloat(wQty) <= 0 ||
+                  (wReason === "OTHER" && !wOtherDetail.trim())
+                }
                 onClick={() => void onWastageSubmit()}
               >
                 Submit Wastage
@@ -1334,9 +1474,9 @@ export const StockModulePage = (): JSX.Element => {
           </section>
 
           {accessStock ? (
-            <section>
-              <h2 className="mb-3 text-lg font-semibold text-fg-yellow">Stock History</h2>
-              <div className="mb-3 flex flex-wrap gap-3">
+            <section className="flex min-h-0 flex-1 flex-col">
+              <h2 className="mb-3 shrink-0 text-lg font-semibold text-fg-yellow">Stock History</h2>
+              <div className="mb-3 flex shrink-0 flex-wrap gap-3">
                 <select
                   className="rounded-md border border-bg-modal bg-bg-card px-2 py-1.5 text-sm"
                   value={ledgerIngredientId}
@@ -1396,18 +1536,20 @@ export const StockModulePage = (): JSX.Element => {
                 </div>
                 {ledgerPreset === "custom" ? (
                   <div className="flex items-center gap-2">
-                    <Input
-                      type="date"
+                    <DatePicker
                       value={ledgerFrom}
-                      onChange={(e) => setLedgerFrom(e.target.value)}
-                      className="w-40 bg-bg-page"
+                      max={ledgerTo || undefined}
+                      onChange={setLedgerFrom}
+                      width={170}
+                      placeholder="From"
                     />
                     <span className="text-fg-muted">to</span>
-                    <Input
-                      type="date"
+                    <DatePicker
                       value={ledgerTo}
-                      onChange={(e) => setLedgerTo(e.target.value)}
-                      className="w-40 bg-bg-page"
+                      min={ledgerFrom || undefined}
+                      onChange={setLedgerTo}
+                      width={170}
+                      placeholder="To"
                     />
                     <Button
                       type="button"
@@ -1423,12 +1565,13 @@ export const StockModulePage = (): JSX.Element => {
                   </div>
                 ) : null}
               </div>
-              <div className="overflow-x-auto rounded-xl border border-bg-modal bg-bg-card">
+              <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-bg-modal bg-bg-card">
+                <div className="max-h-[min(32rem,calc(100vh-14rem))] overflow-y-auto overflow-x-auto">
                 {ledgerLoading ? (
                   <p className="p-4 text-fg-muted">Loading…</p>
                 ) : (
                   <table className="w-full min-w-[900px] text-left text-sm">
-                    <thead className="border-b border-bg-modal text-xs uppercase text-fg-muted">
+                    <thead className="sticky top-0 z-10 border-b border-bg-modal bg-bg-card text-xs uppercase text-fg-muted shadow-[0_1px_0_0_var(--bg-modal)]">
                       <tr>
                         <th className="px-2 py-2">Time</th>
                         <th className="px-2 py-2">Ingredient</th>
@@ -1488,9 +1631,10 @@ export const StockModulePage = (): JSX.Element => {
                     </tbody>
                   </table>
                 )}
+                </div>
               </div>
               {ledgerTotalPages > 1 ? (
-                <div className="mt-2 flex justify-center gap-2">
+                <div className="mt-2 flex shrink-0 justify-center gap-2">
                   <Button
                     type="button"
                     size="sm"
@@ -1559,6 +1703,24 @@ export const StockModulePage = (): JSX.Element => {
                   <p className="mt-1 text-xs text-fg-muted">Lower numbers appear earlier in the Live Stock list.</p>
                 </div>
               ) : null}
+              <div>
+                <Label>Supplier (optional)</Label>
+                <select
+                  value={categoryDialogSupplierId}
+                  onChange={(e) => setCategoryDialogSupplierId(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm text-fg-white"
+                >
+                  <option value="">No default supplier</option>
+                  {supplierOptions.map((supplier) => (
+                    <option key={supplier.id} value={supplier.id}>
+                      {supplier.name}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-xs text-fg-muted">
+                  This links the category to a supplier from the Suppliers tab for cleaner stock setup.
+                </p>
+              </div>
             </div>
             <div className="mt-6 flex gap-2">
               <Button

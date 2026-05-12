@@ -40,11 +40,16 @@ export interface PosDataPayload {
   };
 }
 
-let cachedPayload: PosDataPayload | null = null;
+const cachedPayloadByBranch = new Map<string, PosDataPayload>();
 
-const buildPosDataFromDb = (): PosDataPayload => {
+const buildPosDataFromDb = (branchId: string): PosDataPayload => {
   const db = getDb();
-  const catRows = db.select().from(categories).where(eq(categories.isActive, 1)).orderBy(asc(categories.sortOrder), asc(categories.id)).all();
+  const catRows = db
+    .select()
+    .from(categories)
+    .where(and(eq(categories.isActive, 1), eq(categories.branchId, branchId)))
+    .orderBy(asc(categories.sortOrder), asc(categories.id))
+    .all();
 
   let itemCount = 0;
   const outCategories: PosCategory[] = [];
@@ -53,7 +58,14 @@ const buildPosDataFromDb = (): PosDataPayload => {
     const itemRows = db
       .select()
       .from(items)
-      .where(and(eq(items.categoryId, c.id), eq(items.isActive, 1), eq(items.showInMenu, 1)))
+      .where(
+        and(
+          eq(items.categoryId, c.id),
+          eq(items.isActive, 1),
+          eq(items.showInMenu, 1),
+          eq(items.branchId, branchId)
+        )
+      )
       .orderBy(asc(items.sortOrder), asc(items.id))
       .all();
 
@@ -63,7 +75,7 @@ const buildPosDataFromDb = (): PosDataPayload => {
       const variantRows = db
         .select()
         .from(variants)
-        .where(and(eq(variants.itemId, it.id), eq(variants.isActive, 1)))
+        .where(and(eq(variants.itemId, it.id), eq(variants.isActive, 1), eq(variants.branchId, branchId)))
         .orderBy(asc(variants.sortOrder), asc(variants.id))
         .all();
 
@@ -74,7 +86,7 @@ const buildPosDataFromDb = (): PosDataPayload => {
       const modRows = db
         .select()
         .from(modifiers)
-        .where(and(eq(modifiers.itemId, it.id), eq(modifiers.isActive, 1)))
+        .where(and(eq(modifiers.itemId, it.id), eq(modifiers.isActive, 1), eq(modifiers.branchId, branchId)))
         .orderBy(asc(modifiers.id))
         .all();
 
@@ -117,13 +129,20 @@ const buildPosDataFromDb = (): PosDataPayload => {
   };
 };
 
-export const invalidatePosDataCache = (): void => {
-  cachedPayload = null;
+export const invalidatePosDataCache = (branchId?: string): void => {
+  if (branchId) {
+    cachedPayloadByBranch.delete(branchId);
+    return;
+  }
+  cachedPayloadByBranch.clear();
 };
 
-export const getPosMenuPayload = (): PosDataPayload => {
-  if (!cachedPayload) {
-    cachedPayload = buildPosDataFromDb();
+export const getPosMenuPayload = (branchId: string): PosDataPayload => {
+  const hit = cachedPayloadByBranch.get(branchId);
+  if (hit) {
+    return hit;
   }
-  return cachedPayload;
+  const built = buildPosDataFromDb(branchId);
+  cachedPayloadByBranch.set(branchId, built);
+  return built;
 };

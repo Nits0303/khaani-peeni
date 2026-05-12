@@ -89,6 +89,7 @@ export const handleOrdersHistoryGet = (req: Request, res: Response): void => {
   const maxRangeDays = isAdmin ? 365 : 31;
 
   const outlet = getDb().select().from(outletConfig).limit(1).get();
+  const activeBranch = req.branch;
   if (!outlet) {
     sendError(res, 500, "OUTLET_MISSING", "Outlet configuration is missing.");
     return;
@@ -96,7 +97,11 @@ export const handleOrdersHistoryGet = (req: Request, res: Response): void => {
 
   const db = getDb();
   const sqlite = getSqlite();
-  const branchId = outlet.branchId;
+  if (!activeBranch) {
+    sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
+    return;
+  }
+  const branchId = activeBranch.id;
   const tz = outlet.timezone ?? "UTC";
 
   const searchRaw = typeof req.query.search === "string" ? req.query.search.trim() : "";

@@ -32,6 +32,8 @@ export interface KotBatchPayload {
     variant_name: string;
     kitchen_note: string | null;
     is_cancelled_line?: boolean;
+    /** Set when this specific line has been marked "Cooked" by the kitchen (sticky). */
+    food_ready_notified_at?: string | null;
     modifiers: { name: string; quantity: number }[];
   }[];
 }
@@ -74,8 +76,9 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [clock, setClock] = useState(() => new Date());
-  /** KOT batch ids the kitchen already pinged as food-at-pass (per session). */
-  const [foodReadyBatchIds, setFoodReadyBatchIds] = useState<Record<number, true>>({});
+  /** Order-item ids the kitchen has just marked as cooked in this session (optimistic; the
+   *  authoritative truth is `food_ready_notified_at` returned by the server on each line). */
+  const [optimisticCookedItemIds, setOptimisticCookedItemIds] = useState<Record<number, true>>({});
 
   const load = useCallback(async (opts?: { showLoading?: boolean }): Promise<void> => {
     if (!token) {
@@ -207,16 +210,16 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
     }
   };
 
-  const notifyFoodReady = async (orderId: number, batchId: number): Promise<void> => {
+  const markItemCooked = async (orderId: number, orderItemId: number): Promise<void> => {
     if (!token) {
       return;
     }
     try {
-      await apiPost<{ ok: boolean }>(`/api/orders/${orderId}/food-ready`, {}, token);
-      showSuccess("Floor notified — food is cooked and ready at the pass.");
-      setFoodReadyBatchIds((prev) => ({ ...prev, [batchId]: true }));
+      await apiPost<{ ok: boolean }>(`/api/orders/${orderId}/items/${orderItemId}/food-ready`, {}, token);
+      showSuccess("Item marked cooked — floor notified.");
+      setOptimisticCookedItemIds((prev) => ({ ...prev, [orderItemId]: true }));
     } catch (e) {
-      showError(e instanceof ApiError ? e.message : "Could not send notification.");
+      showError(e instanceof ApiError ? e.message : "Could not mark item cooked.");
     }
   };
 
@@ -241,9 +244,10 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
         <h1 className="text-lg font-semibold text-fg-yellow">Kitchen Display</h1>
         <p className="text-sm text-fg-muted">{timeLine}</p>
         <p className="text-xs text-fg-muted">
-          After a KOT appears, tap <span className="text-fg-white/90">Mark in process</span> when the kitchen starts the order. Then use{" "}
-          <span className="text-fg-white/90">Cooked</span> to notify the floor that food is ready at the pass.{" "}
-          <span className="text-fg-white/90">Mark complete</span> (guest served / ready for billing) is done in Orders by waiters or cashiers.
+          After a KOT appears, tap <span className="text-fg-white/90">Mark in process</span> when the kitchen starts the order. Then tap{" "}
+          <span className="text-fg-white/90">Cooked — notify floor</span> next to each item once it is ready at the pass — only that item is
+          marked cooked. <span className="text-fg-white/90">Mark complete</span> (guest served / ready for billing) is done in Orders by
+          waiters or cashiers.
         </p>
       </header>
       {batches.length === 0 ? (
@@ -261,8 +265,7 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
             const inProcess = b.order_status === "IN_PROCESS";
             const hasActiveLines = kotBatchHasActionableKitchenLines(b.items);
             const showMarkInProcess = hasActiveLines && !inProcess && !b.is_cancellation;
-            const showFoodReady = hasActiveLines && inProcess && !b.is_cancellation;
-            const foodReadySent = Boolean(foodReadyBatchIds[b.id]);
+            const canMarkLinesCooked = hasActiveLines && inProcess && !b.is_cancellation;
             return (
               <div
                 key={b.id}
@@ -272,7 +275,7 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
                   <div className="flex flex-col gap-1">
                     <span className="font-semibold text-fg-white">KOT #{b.kot_number}</span>
                     {b.is_cancellation ? (
-                      <span className="w-fit rounded bg-red-500/25 px-2 py-0.5 text-xs font-semibold uppercase text-red-300">Cancellation</span>
+                      <span className="w-fit rounded bg-fg-red/25 px-2 py-0.5 text-xs font-semibold uppercase text-fg-red">Cancellation</span>
                     ) : null}
                   </div>
                   <span className={`rounded px-2 py-0.5 text-xs font-medium ${orderTypeBadgeClass(b.order_type)}`}>
@@ -288,6 +291,11 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
                   {b.items.map((it, idx) => {
                     const cancelled = Boolean(it.is_cancelled_line);
                     const lineKey = it.order_item_id != null ? `oi-${it.order_item_id}` : `i-${idx}`;
+                    const itemCooked = Boolean(
+                      it.food_ready_notified_at || (it.order_item_id != null && optimisticCookedItemIds[it.order_item_id])
+                    );
+                    const canMarkThisItemCooked =
+                      canMarkLinesCooked && !cancelled && !itemCooked && it.order_item_id != null;
                     return (
                       <li key={lineKey} className={`text-sm ${cancelled ? "opacity-75" : ""}`}>
                         <div className="flex flex-wrap items-baseline gap-2">
@@ -300,6 +308,11 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
                               Cancelled
                             </span>
                           ) : null}
+                          {itemCooked && !cancelled ? (
+                            <span className="rounded bg-fg-green/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-fg-green">
+                              Cooked ✓
+                            </span>
+                          ) : null}
                         </div>
                         {it.modifiers.map((m, mi) => (
                           <p key={mi} className={`ml-6 text-fg-muted ${cancelled ? "line-through" : ""}`}>
@@ -308,6 +321,19 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
                         ))}
                         {it.kitchen_note ? (
                           <p className={`ml-6 text-sm text-fg-yellow ${cancelled ? "line-through" : ""}`}>NOTE: {it.kitchen_note}</p>
+                        ) : null}
+                        {canMarkThisItemCooked ? (
+                          <div className="ml-6 mt-1">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              className="h-7 px-2 text-xs"
+                              onClick={() => void markItemCooked(b.order_id, it.order_item_id!)}
+                            >
+                              Cooked — notify floor
+                            </Button>
+                          </div>
                         ) : null}
                       </li>
                     );
@@ -330,20 +356,6 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
                     >
                       Mark in process
                     </Button>
-                  ) : null}
-                  {showFoodReady ? (
-                    <div className="flex flex-col gap-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        className="w-full"
-                        disabled={foodReadySent}
-                        onClick={() => void notifyFoodReady(b.order_id, b.id)}
-                      >
-                        {foodReadySent ? "Floor notified ✓" : "Cooked — notify floor"}
-                      </Button>
-                    </div>
                   ) : null}
                 </div>
               </div>

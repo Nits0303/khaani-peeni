@@ -4,6 +4,7 @@ import { Pencil, Tag, Ticket, Trash2 } from "lucide-react";
 import { previewDiscountOnSubtotalPaise } from "@shared/billing-calc";
 import { Button } from "@renderer/components/ui/button";
 import { Label } from "@renderer/components/ui/label";
+import { DatePicker } from "@renderer/components/ui/date-picker";
 import { ConfirmationModal } from "@renderer/components/modals/ConfirmationModal";
 import { NumberInput } from "@renderer/components/forms/NumberInput";
 import { SelectInput } from "@renderer/components/forms/SelectInput";
@@ -51,6 +52,14 @@ interface DiscountRow {
   max_discount_cap: number | null;
   applies_to: string;
   is_active: boolean;
+  discount_subtype?: "STANDARD" | "HAPPY_HOUR" | "BOGO";
+  permission_level?: "ANY" | "MANAGER";
+  time_from?: string | null;
+  time_to?: string | null;
+  applicable_days?: string | null;
+  bogo_buy_variant_id?: number | null;
+  bogo_get_variant_id?: number | null;
+  bogo_get_discount_percentage?: number;
   created_at: string;
 }
 
@@ -66,6 +75,7 @@ interface CouponRow {
   valid_from: string | null;
   valid_until: string | null;
   is_active: boolean;
+  per_customer_limit?: number;
   created_at: string;
 }
 
@@ -174,6 +184,14 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
   const [discMinOrder, setDiscMinOrder] = useState("0");
   const [discCap, setDiscCap] = useState("");
   const [discApply, setDiscApply] = useState("ALL");
+  const [discSubtype, setDiscSubtype] = useState<"STANDARD" | "HAPPY_HOUR" | "BOGO">("STANDARD");
+  const [discPermission, setDiscPermission] = useState<"ANY" | "MANAGER">("ANY");
+  const [discTimeFrom, setDiscTimeFrom] = useState("17:00");
+  const [discTimeTo, setDiscTimeTo] = useState("19:00");
+  const [discDays, setDiscDays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [discBogoBuy, setDiscBogoBuy] = useState("");
+  const [discBogoGet, setDiscBogoGet] = useState("");
+  const [discBogoPct, setDiscBogoPct] = useState("100");
   const [discSaving, setDiscSaving] = useState(false);
 
   const [coupModal, setCoupModal] = useState<{ mode: "add" } | { mode: "edit"; row: CouponRow } | null>(null);
@@ -185,6 +203,8 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
   const [coupCap, setCoupCap] = useState("");
   const [coupLimited, setCoupLimited] = useState(false);
   const [coupMaxUses, setCoupMaxUses] = useState("100");
+  const [coupPerCustomerLimited, setCoupPerCustomerLimited] = useState(false);
+  const [coupPerCustomerLimit, setCoupPerCustomerLimit] = useState("1");
   const [coupValidFrom, setCoupValidFrom] = useState("");
   const [coupValidUntil, setCoupValidUntil] = useState("");
   const [coupSaving, setCoupSaving] = useState(false);
@@ -244,6 +264,18 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
       setDiscMinOrder(String(r.min_order_amount / 100));
       setDiscCap(r.max_discount_cap != null ? String(r.max_discount_cap / 100) : "");
       setDiscApply(r.applies_to);
+      setDiscSubtype(r.discount_subtype ?? "STANDARD");
+      setDiscPermission(r.permission_level ?? "ANY");
+      setDiscTimeFrom(r.time_from ?? "17:00");
+      setDiscTimeTo(r.time_to ?? "19:00");
+      try {
+        setDiscDays(JSON.parse(r.applicable_days ?? "[1,2,3,4,5]") as number[]);
+      } catch {
+        setDiscDays([1, 2, 3, 4, 5]);
+      }
+      setDiscBogoBuy(r.bogo_buy_variant_id != null ? String(r.bogo_buy_variant_id) : "");
+      setDiscBogoGet(r.bogo_get_variant_id != null ? String(r.bogo_get_variant_id) : "");
+      setDiscBogoPct(String((r.bogo_get_discount_percentage ?? 10000) / 100));
     } else if (discModal?.mode === "add") {
       setDiscName("");
       setDiscType("FLAT");
@@ -251,6 +283,14 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
       setDiscMinOrder("0");
       setDiscCap("");
       setDiscApply("ALL");
+      setDiscSubtype("STANDARD");
+      setDiscPermission("ANY");
+      setDiscTimeFrom("17:00");
+      setDiscTimeTo("19:00");
+      setDiscDays([1, 2, 3, 4, 5]);
+      setDiscBogoBuy("");
+      setDiscBogoGet("");
+      setDiscBogoPct("100");
     }
   }, [discModal]);
 
@@ -264,6 +304,8 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
       setCoupCap(r.max_discount_cap != null ? String(r.max_discount_cap / 100) : "");
       setCoupLimited(r.max_uses != null);
       setCoupMaxUses(r.max_uses != null ? String(r.max_uses) : "100");
+      setCoupPerCustomerLimited((r.per_customer_limit ?? 0) > 0);
+      setCoupPerCustomerLimit(String(r.per_customer_limit && r.per_customer_limit > 0 ? r.per_customer_limit : 1));
       setCoupValidFrom(r.valid_from ?? "");
       setCoupValidUntil(r.valid_until ?? "");
     } else if (coupModal?.mode === "add") {
@@ -274,6 +316,8 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
       setCoupCap("");
       setCoupLimited(false);
       setCoupMaxUses("100");
+      setCoupPerCustomerLimited(false);
+      setCoupPerCustomerLimit("1");
       setCoupValidFrom("");
       setCoupValidUntil("");
     }
@@ -383,6 +427,31 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
         capP = c;
       }
     }
+    if (discSubtype === "HAPPY_HOUR") {
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(discTimeFrom) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(discTimeTo)) {
+        showError("Happy Hour requires a valid time range.");
+        return;
+      }
+      if (discDays.length === 0) {
+        showError("Select at least one Happy Hour day.");
+        return;
+      }
+      if (discType !== "PERCENTAGE") {
+        showError("Happy Hour discounts must use percentage.");
+        return;
+      }
+    }
+    const bogoPct = Number.parseFloat(discBogoPct);
+    if (discSubtype === "BOGO") {
+      if (!Number.isInteger(Number(discBogoBuy)) || !Number.isInteger(Number(discBogoGet))) {
+        showError("BOGO requires buy and get variant IDs.");
+        return;
+      }
+      if (!Number.isFinite(bogoPct) || bogoPct <= 0 || bogoPct > 100) {
+        showError("BOGO get item discount must be between 0.01 and 100%.");
+        return;
+      }
+    }
     setDiscSaving(true);
     try {
       const body = {
@@ -392,6 +461,14 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
         min_order_amount: minP,
         max_discount_cap: discType === "PERCENTAGE" ? capP : null,
         applies_to: discApply,
+        discount_subtype: discSubtype,
+        permission_level: discPermission,
+        time_from: discSubtype === "HAPPY_HOUR" ? discTimeFrom : null,
+        time_to: discSubtype === "HAPPY_HOUR" ? discTimeTo : null,
+        applicable_days: discSubtype === "HAPPY_HOUR" ? discDays : null,
+        bogo_buy_variant_id: discSubtype === "BOGO" ? Number(discBogoBuy) : null,
+        bogo_get_variant_id: discSubtype === "BOGO" ? Number(discBogoGet) : null,
+        bogo_get_discount_percentage: discSubtype === "BOGO" ? Math.round(bogoPct * 100) : 10000,
       };
       if (discModal?.mode === "add") {
         const created = await apiPost<DiscountRow>("/api/discounts", body, token);
@@ -496,6 +573,15 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
       }
       maxUses = n;
     }
+    let perCustomerLimit = 0;
+    if (coupPerCustomerLimited) {
+      const n = Number.parseInt(coupPerCustomerLimit, 10);
+      if (!Number.isInteger(n) || n < 1) {
+        showError("Per-customer limit must be at least 1.");
+        return;
+      }
+      perCustomerLimit = n;
+    }
     const vf = coupValidFrom.trim() || null;
     const vu = coupValidUntil.trim() || null;
     if (vf && !/^\d{4}-\d{2}-\d{2}$/.test(vf)) {
@@ -521,6 +607,7 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
           min_order_amount: minP,
           max_discount_cap: coupType === "PERCENTAGE" ? capP : null,
           max_uses: maxUses,
+          per_customer_limit: perCustomerLimit,
           valid_from: vf,
           valid_until: vu,
         };
@@ -534,6 +621,7 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
           min_order_amount: minP,
           max_discount_cap: coupType === "PERCENTAGE" ? capP : null,
           max_uses: maxUses,
+          per_customer_limit: perCustomerLimit,
           valid_from: vf,
           valid_until: vu,
         };
@@ -584,7 +672,9 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
     (coupType === "FLAT"
       ? parseRupeeToPaise(coupValueInput) != null && (parseRupeeToPaise(coupValueInput) as number) > 0
       : parsePercentToStored(coupValueInput) != null) &&
-    (!coupLimited || (Number.parseInt(coupMaxUses, 10) >= 1 && Number.isInteger(Number.parseInt(coupMaxUses, 10))));
+    (!coupLimited || (Number.parseInt(coupMaxUses, 10) >= 1 && Number.isInteger(Number.parseInt(coupMaxUses, 10)))) &&
+    (!coupPerCustomerLimited ||
+      (Number.parseInt(coupPerCustomerLimit, 10) >= 1 && Number.isInteger(Number.parseInt(coupPerCustomerLimit, 10))));
 
   const valuePaisePreview = (() => {
     if (discType === "FLAT") {
@@ -752,6 +842,11 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
                           ? `Used ${row.times_used} / ${row.max_uses} times`
                           : `Used ${row.times_used} times (unlimited)`}
                       </p>
+                      <p className="mt-1 text-xs text-fg-muted">
+                        {(row.per_customer_limit ?? 0) > 0
+                          ? `Per-customer limit: ${row.per_customer_limit} use${row.per_customer_limit === 1 ? "" : "s"}`
+                          : "No per-customer limit"}
+                      </p>
                       {limited ? (
                         <div className="mt-2 h-2 w-full max-w-xs overflow-hidden rounded-full bg-bg-modal">
                           <div
@@ -812,6 +907,25 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
                 placeholder="e.g. Happy Hour, Staff Discount, Weekend Special."
               />
               <div className="space-y-2">
+                <Label className="text-fg-white">Discount Subtype</Label>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {(["STANDARD", "HAPPY_HOUR", "BOGO"] as const).map((kind) => (
+                    <label key={kind} className={cn("flex cursor-pointer rounded-lg border p-3", discSubtype === kind ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                      <input
+                        type="radio"
+                        className="mt-1 mr-2 accent-accent"
+                        checked={discSubtype === kind}
+                        onChange={() => {
+                          setDiscSubtype(kind);
+                          if (kind === "HAPPY_HOUR") setDiscType("PERCENTAGE");
+                        }}
+                      />
+                      <span className="text-sm text-fg-white">{kind.replace("_", " ")}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-2">
                 <Label className="text-fg-white">Discount Type</Label>
                 <div className="flex gap-3">
                   <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", discType === "FLAT" ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
@@ -824,6 +938,38 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
                   </label>
                 </div>
               </div>
+              {discSubtype === "HAPPY_HOUR" ? (
+                <div className="rounded-lg border border-bg-modal bg-bg-page/40 p-3">
+                  <Label className="text-fg-white">Happy Hour Window</Label>
+                  <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                    <input type="time" value={discTimeFrom} onChange={(e) => setDiscTimeFrom(e.target.value)} className="h-10 rounded-md border border-bg-modal bg-bg-card px-3 text-fg-white" />
+                    <input type="time" value={discTimeTo} onChange={(e) => setDiscTimeTo(e.target.value)} className="h-10 rounded-md border border-bg-modal bg-bg-card px-3 text-fg-white" />
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d, idx) => (
+                      <label key={d} className="inline-flex items-center gap-1 rounded border border-bg-modal px-2 py-1 text-xs text-fg-white">
+                        <input
+                          type="checkbox"
+                          checked={discDays.includes(idx)}
+                          onChange={(e) => setDiscDays((prev) => e.target.checked ? [...new Set([...prev, idx])] : prev.filter((x) => x !== idx))}
+                        />
+                        {d}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {discSubtype === "BOGO" ? (
+                <div className="rounded-lg border border-bg-modal bg-bg-page/40 p-3">
+                  <Label className="text-fg-white">BOGO Variants</Label>
+                  <p className="mt-1 text-xs text-fg-muted">Enter variant IDs for the item customer buys and the item discounted/free. The POS will validate availability at billing.</p>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                    <NumberInput id="bogo-buy" label="Buy variant ID" min={1} value={discBogoBuy} onChange={(e) => setDiscBogoBuy(e.target.value)} />
+                    <NumberInput id="bogo-get" label="Get variant ID" min={1} value={discBogoGet} onChange={(e) => setDiscBogoGet(e.target.value)} />
+                    <NumberInput id="bogo-pct" label="Get item discount" allowDecimal min={0.01} max={100} value={discBogoPct} onChange={(e) => setDiscBogoPct(e.target.value)} trailingAddon="%" />
+                  </div>
+                </div>
+              ) : null}
               <div className="flex flex-wrap items-end gap-2">
                 <div className="min-w-0 flex-1">
                   <NumberInput
@@ -864,6 +1010,19 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
                 />
               ) : null}
               <SelectInput id="d-apply" label="Applies To" value={discApply} onChange={setDiscApply} options={APPLY_OPTIONS} />
+              <div className="space-y-2">
+                <Label className="text-fg-white">Permission Level</Label>
+                <div className="flex gap-3">
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", discPermission === "ANY" ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                    <input type="radio" className="mt-1 mr-2 accent-accent" checked={discPermission === "ANY"} onChange={() => setDiscPermission("ANY")} />
+                    <span className="text-sm text-fg-white">Any staff can apply</span>
+                  </label>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", discPermission === "MANAGER" ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                    <input type="radio" className="mt-1 mr-2 accent-accent" checked={discPermission === "MANAGER"} onChange={() => setDiscPermission("MANAGER")} />
+                    <span className="text-sm text-fg-white">Requires Manager or Admin</span>
+                  </label>
+                </div>
+              </div>
               <div className="rounded-lg border border-bg-modal bg-bg-page/50 p-4">
                 <p className="text-xs font-medium uppercase tracking-wide text-fg-muted">Live preview</p>
                 <div className="mt-2">
@@ -1009,29 +1168,55 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
                   />
                 ) : null}
               </div>
+              <div className="space-y-2">
+                <Label className="text-fg-white">Per-customer limit</Label>
+                <div className="flex gap-3">
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", !coupPerCustomerLimited ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                    <input type="radio" className="mt-1 mr-2 accent-accent" checked={!coupPerCustomerLimited} onChange={() => setCoupPerCustomerLimited(false)} />
+                    <span className="text-sm text-fg-white">No limit per customer</span>
+                  </label>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", coupPerCustomerLimited ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                    <input type="radio" className="mt-1 mr-2 accent-accent" checked={coupPerCustomerLimited} onChange={() => setCoupPerCustomerLimited(true)} />
+                    <span className="text-sm text-fg-white">Limited</span>
+                  </label>
+                </div>
+                {coupPerCustomerLimited ? (
+                  <NumberInput
+                    id="c-per-customer-max"
+                    label="Uses per customer"
+                    min={1}
+                    step={1}
+                    value={coupPerCustomerLimit}
+                    onChange={(e) => setCoupPerCustomerLimit(e.target.value)}
+                    helperText="Requires a linked customer at billing."
+                  />
+                ) : null}
+              </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="c-vf" className="text-fg-white">
                     Valid From
                   </Label>
-                  <input
+                  <DatePicker
                     id="c-vf"
-                    type="date"
                     value={coupValidFrom}
-                    onChange={(e) => setCoupValidFrom(e.target.value)}
-                    className="h-10 w-full rounded-md border border-bg-modal bg-bg-card px-3 text-sm text-fg-white"
+                    max={coupValidUntil || undefined}
+                    onChange={setCoupValidFrom}
+                    placeholder="No start date"
+                    clearable
                   />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="c-vu" className="text-fg-white">
                     Valid Until
                   </Label>
-                  <input
+                  <DatePicker
                     id="c-vu"
-                    type="date"
                     value={coupValidUntil}
-                    onChange={(e) => setCoupValidUntil(e.target.value)}
-                    className="h-10 w-full rounded-md border border-bg-modal bg-bg-card px-3 text-sm text-fg-white"
+                    min={coupValidFrom || undefined}
+                    onChange={setCoupValidUntil}
+                    placeholder="No end date"
+                    clearable
                   />
                 </div>
               </div>

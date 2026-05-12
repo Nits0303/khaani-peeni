@@ -42,7 +42,12 @@ export const registerMenuPosAndRecipeRoutes = (router: Router): void => {
     if (!checkPermission(req, res, "ACCESS_ORDERS")) {
       return;
     }
-    const payload = getPosMenuPayload();
+    const branchId = req.branch?.id;
+    if (!branchId) {
+      sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
+      return;
+    }
+    const payload = getPosMenuPayload(branchId);
     sendSuccess(res, payload);
   });
 

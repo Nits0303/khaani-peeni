@@ -6,6 +6,8 @@ export type NotificationType =
   | "CANCELLATION_STOCK_REVERSAL"
   | "SYNC_CONFLICT"
   | "FOOD_READY_AT_PASS"
+  | "WARNING_ISSUED"
+  | "LEAVE_REQUESTED"
   | "GENERAL";
 
 export type NotificationPayload =
@@ -55,6 +57,19 @@ export type NotificationPayload =
       refLabel: string;
     }
   | {
+      type: "WARNING_ISSUED";
+      severity: "LOW" | "MEDIUM" | "HIGH";
+      issuerName: string;
+      messagePreview: string;
+    }
+  | {
+      type: "LEAVE_REQUESTED";
+      userId: number;
+      userName: string;
+      date: string;
+      leaveType: "FULL_DAY" | "HALF_DAY";
+    }
+  | {
       type: "GENERAL";
       message: string;
     };
@@ -84,6 +99,17 @@ export const formatNotificationMessage = (payload: NotificationPayload): string 
       return `Sync conflict detected for ${payload.entityType} #${payload.entityId} between ${payload.device1} and ${payload.device2}. Admin resolution required.`;
     case "FOOD_READY_AT_PASS":
       return `Food ready — Order #${payload.orderId} (${payload.refLabel}).`;
+    case "WARNING_ISSUED":
+      return `[${payload.severity}] warning issued by ${payload.issuerName}: ${payload.messagePreview}`;
+    case "LEAVE_REQUESTED": {
+      const dt = (() => {
+        const d = new Date(payload.date);
+        if (Number.isNaN(d.getTime())) return payload.date;
+        return `${String(d.getDate()).padStart(2, "0")} ${d.toLocaleString("default", { month: "short" })} ${d.getFullYear()}`;
+      })();
+      const lt = payload.leaveType === "FULL_DAY" ? "Full Day" : "Half Day";
+      return `${payload.userName} requested ${lt} leave for ${dt}.`;
+    }
     case "GENERAL":
       return payload.message;
     default:
@@ -103,6 +129,10 @@ export const notificationRouteForType = (type: NotificationType): string => {
       return "/orders";
     case "SYNC_CONFLICT":
       return "/settings/system";
+    case "WARNING_ISSUED":
+      return "/profile?tab=warnings";
+    case "LEAVE_REQUESTED":
+      return "/settings/staff";
     case "GENERAL":
       return "/";
     default:

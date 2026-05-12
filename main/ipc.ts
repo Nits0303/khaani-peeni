@@ -4,6 +4,8 @@ export const IPC_CHANNELS = {
   getLocalIp: "system:get-local-ip",
   openInvoiceHtml: "invoice:open-html",
   getOrCreateDeviceId: "device:get-or-create-id",
+  saveFile: "file:save",
+  printHtmlToPdf: "pdf:print-html",
 } as const;
 
 export const getLocalIpAddress = (): string => {

@@ -1,12 +1,28 @@
 import { Router } from "express";
 import { and, desc, eq, like, ne, or, sql } from "drizzle-orm";
 import { getDb } from "../db";
-import { customFields, customers, orders, paymentModes, receipts } from "../db/schema";
+import { customFields, customers, loyaltyConfig, orders, paymentModes, receipts } from "../db/schema";
 import { insertAuditLog } from "../lib/audit-log";
 import { sendError, sendSuccess } from "../lib/api-response";
 import { toDisplayName } from "../lib/display-name";
 import { checkPermission } from "../lib/permissions";
 import { parseKnownNamesJson } from "../lib/customer-order-link";
+import {
+  PHONE_VALIDATION_MESSAGE,
+  isValidPhone,
+  normalizePhoneDigits,
+} from "../lib/phone-validation";
+
+/**
+ * Sprint 24 (revision) — branch-scoped loyalty enabled flag for the customers list/detail
+ * responses. We don't read the rate fields here; the renderer just needs to know whether
+ * to render the loyalty section at all.
+ */
+const resolveLoyaltyEnabled = (db: ReturnType<typeof getDb>, branchId: string | null): boolean => {
+  if (!branchId) return false;
+  const cfg = db.select().from(loyaltyConfig).where(eq(loyaltyConfig.branchId, branchId)).get();
+  return cfg?.isEnabled === 1;
+};
 
 const router = Router();
 
@@ -15,15 +31,14 @@ const getUserId = (req: { auth?: { sub?: string } }): number | null => {
   return Number.isFinite(raw) ? raw : null;
 };
 
-/** Trim and remove internal spaces for storage and uniqueness. */
-export const normalizePhone = (raw: string): string => raw.trim().replace(/\s/g, "");
+/**
+ * Strip non-digits and require an exact 10-digit phone (see
+ * `lib/phone-validation`). Exported for use by other routes that lookup
+ * customers by phone.
+ */
+export const normalizePhone = (raw: string): string => normalizePhoneDigits(raw);
 
-const isValidPhoneFormat = (normalized: string): boolean => {
-  if (normalized.length < 7) {
-    return false;
-  }
-  return /^\+?[0-9]+$/.test(normalized);
-};
+const isValidPhoneFormat = (normalized: string): boolean => isValidPhone(normalized);
 
 const isValidEmailFormat = (e: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.trim());
 
@@ -68,6 +83,8 @@ const normalizeCustomerCustomFields = (
   return { ok: true, data: out };
 };
 
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 const mapCustomerApi = (c: typeof customers.$inferSelect) => {
   let knownNames = parseKnownNamesJson(c.knownNames);
   if (knownNames.length === 0 && c.name?.trim()) {
@@ -91,6 +108,8 @@ const mapCustomerApi = (c: typeof customers.$inferSelect) => {
     total_spend: c.totalSpend,
     visit_count: c.visitCount,
     last_visit: c.lastVisit,
+    birthday: c.birthday,
+    anniversary: c.anniversary,
     is_active: c.isActive === 1,
     created_at: c.createdAt,
     updated_at: c.updatedAt,
@@ -177,8 +196,14 @@ router.get("/", (req, res) => {
     .offset(offset)
     .all();
 
+  // Sprint 24 (revision) — surface the loyalty enabled flag so the renderer can render
+  // the loyalty section in disabled state without a second round-trip.
+  const branchId = req.branch?.id ?? null;
+  const loyaltyEnabled = resolveLoyaltyEnabled(db, branchId);
+
   sendSuccess(res, {
-    customers: rows.map(mapCustomerApi),
+    customers: rows.map((r) => mapCustomerApi(r)),
+    loyalty: { enabled: loyaltyEnabled },
     total_count: totalCount,
     total_pages: totalPages,
     page,
@@ -208,7 +233,7 @@ router.post("/", (req, res) => {
   if (body.phone != null && String(body.phone).trim() !== "") {
     const n = normalizePhone(String(body.phone));
     if (!isValidPhoneFormat(n)) {
-      sendError(res, 400, "VALIDATION_ERROR", "Invalid phone number format.");
+      sendError(res, 400, "VALIDATION_ERROR", PHONE_VALIDATION_MESSAGE);
       return;
     }
     phone = n;
@@ -226,6 +251,30 @@ router.post("/", (req, res) => {
 
   const address =
     body.address != null && String(body.address).trim() !== "" ? String(body.address).trim() : null;
+
+  let birthday: string | null = null;
+  if (body.birthday != null && String(body.birthday).trim() !== "") {
+    const v = String(body.birthday).trim();
+    if (!YMD_RE.test(v)) {
+      sendError(res, 400, "VALIDATION_ERROR", "Birthday must be YYYY-MM-DD.");
+      return;
+    }
+    if (v > new Date().toISOString().slice(0, 10)) {
+      sendError(res, 400, "VALIDATION_ERROR", "Birthday cannot be in the future.");
+      return;
+    }
+    birthday = v;
+  }
+
+  let anniversary: string | null = null;
+  if (body.anniversary != null && String(body.anniversary).trim() !== "") {
+    const v = String(body.anniversary).trim();
+    if (!YMD_RE.test(v)) {
+      sendError(res, 400, "VALIDATION_ERROR", "Anniversary must be YYYY-MM-DD.");
+      return;
+    }
+    anniversary = v;
+  }
 
   const db = getDb();
   const fieldDefs = db
@@ -270,6 +319,8 @@ router.post("/", (req, res) => {
       phone,
       email,
       address,
+      birthday,
+      anniversary,
       customFieldValues: JSON.stringify(customFieldsIn.data),
       loyaltyPoints: 0,
       totalSpend: 0,
@@ -293,6 +344,26 @@ router.post("/", (req, res) => {
     oldValue: null,
     newValue: { name: ins.name, phone: ins.phone, email: ins.email },
   });
+  if (birthday) {
+    insertAuditLog({
+      userId,
+      action: "CUSTOMER_BIRTHDAY_ADDED",
+      entityType: "customer",
+      entityId: ins.id,
+      oldValue: null,
+      newValue: { birthday },
+    });
+  }
+  if (anniversary) {
+    insertAuditLog({
+      userId,
+      action: "CUSTOMER_ANNIVERSARY_ADDED",
+      entityType: "customer",
+      entityId: ins.id,
+      oldValue: null,
+      newValue: { anniversary },
+    });
+  }
 
   sendSuccess(res, mapCustomerApi(ins));
 });
@@ -382,7 +453,13 @@ router.get("/:id", (req, res) => {
     sendError(res, 404, "NOT_FOUND", "Customer not found.");
     return;
   }
-  sendSuccess(res, mapCustomerApi(row));
+  const branchId = req.branch?.id ?? null;
+  const loyaltyEnabled = resolveLoyaltyEnabled(db, branchId);
+  const payload = mapCustomerApi(row);
+  sendSuccess(res, {
+    ...payload,
+    loyalty: { enabled: loyaltyEnabled },
+  });
 });
 
 router.put("/:id", (req, res) => {
@@ -404,6 +481,8 @@ router.put("/:id", (req, res) => {
     body.phone !== undefined ||
     body.email !== undefined ||
     body.address !== undefined ||
+    body.birthday !== undefined ||
+    body.anniversary !== undefined ||
     body.custom_fields !== undefined;
   const updatesActive = body.is_active !== undefined;
 
@@ -460,7 +539,7 @@ router.put("/:id", (req, res) => {
     } else {
       const n = normalizePhone(String(body.phone));
       if (!isValidPhoneFormat(n)) {
-        sendError(res, 400, "VALIDATION_ERROR", "Invalid phone number format.");
+        sendError(res, 400, "VALIDATION_ERROR", PHONE_VALIDATION_MESSAGE);
         return;
       }
       const taken = db
@@ -513,6 +592,36 @@ router.put("/:id", (req, res) => {
       body.address === null || String(body.address).trim() === "" ? null : String(body.address).trim();
   }
 
+  if (body.birthday !== undefined) {
+    if (body.birthday === null || String(body.birthday).trim() === "") {
+      patch.birthday = null;
+    } else {
+      const v = String(body.birthday).trim();
+      if (!YMD_RE.test(v)) {
+        sendError(res, 400, "VALIDATION_ERROR", "Birthday must be YYYY-MM-DD.");
+        return;
+      }
+      if (v > new Date().toISOString().slice(0, 10)) {
+        sendError(res, 400, "VALIDATION_ERROR", "Birthday cannot be in the future.");
+        return;
+      }
+      patch.birthday = v;
+    }
+  }
+
+  if (body.anniversary !== undefined) {
+    if (body.anniversary === null || String(body.anniversary).trim() === "") {
+      patch.anniversary = null;
+    } else {
+      const v = String(body.anniversary).trim();
+      if (!YMD_RE.test(v)) {
+        sendError(res, 400, "VALIDATION_ERROR", "Anniversary must be YYYY-MM-DD.");
+        return;
+      }
+      patch.anniversary = v;
+    }
+  }
+
   if (body.is_active !== undefined) {
     const on = body.is_active === true || body.is_active === 1 || body.is_active === "1";
     patch.isActive = on ? 1 : 0;
@@ -533,6 +642,34 @@ router.put("/:id", (req, res) => {
     oldValue: { name: existing.name, phone: existing.phone, is_active: existing.isActive },
     newValue: { name: updated.name, phone: updated.phone, is_active: updated.isActive },
   });
+  if (
+    body.birthday !== undefined &&
+    existing.birthday !== updated.birthday &&
+    updated.birthday
+  ) {
+    insertAuditLog({
+      userId,
+      action: "CUSTOMER_BIRTHDAY_ADDED",
+      entityType: "customer",
+      entityId: id,
+      oldValue: { birthday: existing.birthday },
+      newValue: { birthday: updated.birthday },
+    });
+  }
+  if (
+    body.anniversary !== undefined &&
+    existing.anniversary !== updated.anniversary &&
+    updated.anniversary
+  ) {
+    insertAuditLog({
+      userId,
+      action: "CUSTOMER_ANNIVERSARY_ADDED",
+      entityType: "customer",
+      entityId: id,
+      oldValue: { anniversary: existing.anniversary },
+      newValue: { anniversary: updated.anniversary },
+    });
+  }
 
   sendSuccess(res, mapCustomerApi(updated));
 });

@@ -21,10 +21,19 @@ export const receipts = sqliteTable(
     paymentModeId: integer("payment_mode_id").references(() => paymentModes.id),
     subtotal: integer("subtotal").notNull(),
     taxAmount: integer("tax_amount").notNull().default(0),
+    /** Manual / coupon discount amount applied to this bill. */
     discountAmount: integer("discount_amount").notNull().default(0),
     discountType: text("discount_type"),
     discountValue: integer("discount_value"),
     couponCode: text("coupon_code"),
+    /** Sprint 24 (revision): points deducted because a loyalty deal was redeemed on this bill. */
+    loyaltyPointsDeducted: integer("loyalty_points_deducted").notNull().default(0),
+    /** Sprint 24 (revision): points awarded to the customer for paying this bill. */
+    loyaltyPointsEarned: integer("loyalty_points_earned").notNull().default(0),
+    /** Sprint 25: id of the promo rule applied to this bill, if any. Snapshot for audits. */
+    appliedPromoId: integer("applied_promo_id"),
+    /** Sprint 25: human-friendly snapshot of the promo name at the time of billing. */
+    appliedPromoName: text("applied_promo_name"),
     additionalChargesAmount: integer("additional_charges_amount").notNull().default(0),
     roundOffAmount: integer("round_off_amount").notNull().default(0),
     totalAmount: integer("total_amount").notNull(),
@@ -50,6 +59,7 @@ export const receipts = sqliteTable(
 
 export const receiptVersions = sqliteTable("receipt_versions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  branchId: text("branch_id"),
   receiptId: integer("receipt_id")
     .notNull()
     .references(() => receipts.id),

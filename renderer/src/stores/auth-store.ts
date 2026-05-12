@@ -12,6 +12,10 @@ interface AuthState {
   user: UserProfile | null;
   permissions: string[];
   isLoading: boolean;
+  branchId: string | null;
+  branchCode: string | null;
+  branchName: string | null;
+  isSuperAdmin: boolean;
 }
 
 interface AuthActions {
@@ -21,6 +25,11 @@ interface AuthActions {
   initializeAuth: () => Promise<void>;
   syncRolePermissions: (roleId: number, permissions: string[]) => void;
   updateUser: (patch: Partial<Pick<UserProfile, "name" | "username" | "roleName" | "roleId">>) => void;
+  switchBranchContext: (data: {
+    token: string;
+    user: UserProfile;
+    permissions: string[];
+  }) => void;
 }
 
 export const useAuthStore = create<AuthState & AuthActions>((set, get) => ({
@@ -28,10 +37,22 @@ export const useAuthStore = create<AuthState & AuthActions>((set, get) => ({
   user: null,
   permissions: [],
   isLoading: true,
+  branchId: null,
+  branchCode: null,
+  branchName: null,
+  isSuperAdmin: false,
 
   login: (token, user, permissions) => {
     localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
-    set({ token, user, permissions });
+    set({
+      token,
+      user,
+      permissions,
+      branchId: user.branchId ?? null,
+      branchCode: user.branchCode ?? null,
+      branchName: user.branchName ?? null,
+      isSuperAdmin: user.isSuperAdmin === true,
+    });
     void useSettingsStore.getState().fetchOutlet(token);
     ensureRealtimeConnected();
   },
@@ -41,7 +62,15 @@ export const useAuthStore = create<AuthState & AuthActions>((set, get) => ({
     useNotificationsStore.getState().clearAll();
     useSettingsStore.getState().reset();
     localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
-    set({ token: null, user: null, permissions: [] });
+    set({
+      token: null,
+      user: null,
+      permissions: [],
+      branchId: null,
+      branchCode: null,
+      branchName: null,
+      isSuperAdmin: false,
+    });
   },
 
   syncRolePermissions: (roleId, permissions) => {
@@ -57,13 +86,35 @@ export const useAuthStore = create<AuthState & AuthActions>((set, get) => ({
     }));
   },
 
+  switchBranchContext: ({ token, user, permissions }) => {
+    localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    set({
+      token,
+      user,
+      permissions,
+      branchId: user.branchId ?? null,
+      branchCode: user.branchCode ?? null,
+      branchName: user.branchName ?? null,
+      isSuperAdmin: user.isSuperAdmin === true,
+    });
+  },
+
   hasPermission: (permission) => get().permissions.includes(permission),
 
   initializeAuth: async () => {
     set({ isLoading: true });
     const stored = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
     if (!stored) {
-      set({ token: null, user: null, permissions: [], isLoading: false });
+      set({
+        token: null,
+        user: null,
+        permissions: [],
+        isLoading: false,
+        branchId: null,
+        branchCode: null,
+        branchName: null,
+        isSuperAdmin: false,
+      });
       return;
     }
     try {
@@ -75,6 +126,10 @@ export const useAuthStore = create<AuthState & AuthActions>((set, get) => ({
         token: stored,
         user: data.user,
         permissions: data.permissions,
+        branchId: data.user.branchId ?? null,
+        branchCode: data.user.branchCode ?? null,
+        branchName: data.user.branchName ?? null,
+        isSuperAdmin: data.user.isSuperAdmin === true,
         isLoading: false,
       });
       void useSettingsStore.getState().fetchOutlet(stored);
@@ -110,7 +165,16 @@ export const useAuthStore = create<AuthState & AuthActions>((set, get) => ({
       }
     } catch {
       localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
-      set({ token: null, user: null, permissions: [], isLoading: false });
+      set({
+        token: null,
+        user: null,
+        permissions: [],
+        isLoading: false,
+        branchId: null,
+        branchCode: null,
+        branchName: null,
+        isSuperAdmin: false,
+      });
     }
   },
 }));

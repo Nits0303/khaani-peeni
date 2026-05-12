@@ -4,6 +4,7 @@ import { users } from "./auth";
 
 export const notices = sqliteTable("notices", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  branchId: text("branch_id"),
   title: text("title").notNull(),
   body: text("body").notNull(),
   priority: text("priority").notNull().default("NORMAL"),

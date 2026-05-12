@@ -4,6 +4,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { Filter } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import { DatePicker } from "@renderer/components/ui/date-picker";
 import { ApiError, apiGet } from "@renderer/lib/api";
 import { formatMoney } from "@renderer/lib/format-money";
 import { orderStatusBadge } from "@renderer/lib/order-status-badge";
@@ -256,17 +257,19 @@ export const HistoryTab = ({
                     {timeCheckbox("Custom Range", "custom", draft, (patch) => setDraft((d) => ({ ...d, ...patch })))}
                     {draft.timePreset === "custom" ? (
                       <div className="ml-6 flex flex-wrap gap-2">
-                        <Input
-                          type="date"
+                        <DatePicker
                           value={draft.customDateFrom}
-                          onChange={(e) => setDraft((d) => ({ ...d, customDateFrom: e.target.value }))}
-                          className="w-40 bg-bg-card"
+                          max={draft.customDateTo || undefined}
+                          onChange={(next) => setDraft((d) => ({ ...d, customDateFrom: next }))}
+                          width={170}
+                          placeholder="From"
                         />
-                        <Input
-                          type="date"
+                        <DatePicker
                           value={draft.customDateTo}
-                          onChange={(e) => setDraft((d) => ({ ...d, customDateTo: e.target.value }))}
-                          className="w-40 bg-bg-card"
+                          min={draft.customDateFrom || undefined}
+                          onChange={(next) => setDraft((d) => ({ ...d, customDateTo: next }))}
+                          width={170}
+                          placeholder="To"
                         />
                         <p className="w-full text-xs text-fg-muted">Maximum range: 31 days (Cashier / Waiter) or 365 days (Admin).</p>
                       </div>

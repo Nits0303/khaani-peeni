@@ -32,6 +32,14 @@ const mapDiscountRow = (r: typeof discounts.$inferSelect) => ({
   max_discount_cap: r.maxDiscountCap,
   applies_to: r.appliesTo,
   is_active: r.isActive === 1,
+  discount_subtype: r.discountSubtype,
+  permission_level: r.permissionLevel,
+  time_from: r.timeFrom,
+  time_to: r.timeTo,
+  applicable_days: r.applicableDays,
+  bogo_buy_variant_id: r.bogoBuyVariantId,
+  bogo_get_variant_id: r.bogoGetVariantId,
+  bogo_get_discount_percentage: r.bogoGetDiscountPercentage,
   created_at: r.createdAt,
 });
 
@@ -43,6 +51,14 @@ const discountAuditSnapshot = (r: typeof discounts.$inferSelect) => ({
   max_discount_cap: r.maxDiscountCap,
   applies_to: r.appliesTo,
   is_active: r.isActive === 1,
+  discount_subtype: r.discountSubtype,
+  permission_level: r.permissionLevel,
+  time_from: r.timeFrom,
+  time_to: r.timeTo,
+  applicable_days: r.applicableDays,
+  bogo_buy_variant_id: r.bogoBuyVariantId,
+  bogo_get_variant_id: r.bogoGetVariantId,
+  bogo_get_discount_percentage: r.bogoGetDiscountPercentage,
 });
 
 const parseDiscountType = (raw: unknown): "FLAT" | "PERCENTAGE" | null => {
@@ -59,6 +75,40 @@ const parseAppliesTo = (raw: unknown): "ALL" | "DINE_IN" | "TAKEAWAY" | "DELIVER
     return s;
   }
   return null;
+};
+
+const parseDiscountSubtype = (raw: unknown): "STANDARD" | "HAPPY_HOUR" | "BOGO" | null => {
+  const s = typeof raw === "string" ? raw.trim().toUpperCase() : "STANDARD";
+  if (s === "STANDARD" || s === "HAPPY_HOUR" || s === "BOGO") {
+    return s;
+  }
+  return null;
+};
+
+const parsePermissionLevel = (raw: unknown): "ANY" | "MANAGER" | null => {
+  const s = typeof raw === "string" ? raw.trim().toUpperCase() : "ANY";
+  if (s === "ANY" || s === "MANAGER") {
+    return s;
+  }
+  return null;
+};
+
+const isValidTime = (s: unknown): s is string =>
+  typeof s === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+
+const parseApplicableDays = (raw: unknown): string | null => {
+  if (raw == null || raw === "") return null;
+  const arr = Array.isArray(raw) ? raw : (() => {
+    try {
+      return JSON.parse(String(raw)) as unknown;
+    } catch {
+      return null;
+    }
+  })();
+  if (!Array.isArray(arr)) return null;
+  const nums = [...new Set(arr.map((x) => Number(x)))].sort((a, b) => a - b);
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 6)) return null;
+  return JSON.stringify(nums);
 };
 
 const parseCreateDiscountBody = (
@@ -99,6 +149,44 @@ const parseCreateDiscountBody = (
   if (!ap) {
     return { ok: false, message: "applies_to must be ALL, DINE_IN, TAKEAWAY, or DELIVERY." };
   }
+  const subtype = parseDiscountSubtype(body.discount_subtype ?? "STANDARD");
+  if (!subtype) {
+    return { ok: false, message: "discount_subtype must be STANDARD, HAPPY_HOUR, or BOGO." };
+  }
+  const permissionLevel = parsePermissionLevel(body.permission_level ?? "ANY");
+  if (!permissionLevel) {
+    return { ok: false, message: "permission_level must be ANY or MANAGER." };
+  }
+  let timeFrom: string | null = null;
+  let timeTo: string | null = null;
+  let applicableDays: string | null = null;
+  let bogoBuyVariantId: number | null = null;
+  let bogoGetVariantId: number | null = null;
+  let bogoGetDiscountPercentage = 10000;
+  if (subtype === "HAPPY_HOUR") {
+    if (!isValidTime(body.time_from) || !isValidTime(body.time_to)) {
+      return { ok: false, message: "Happy Hour requires valid time_from and time_to in HH:MM format." };
+    }
+    const days = parseApplicableDays(body.applicable_days);
+    if (!days) {
+      return { ok: false, message: "Happy Hour requires at least one applicable day." };
+    }
+    timeFrom = body.time_from;
+    timeTo = body.time_to;
+    applicableDays = days;
+  }
+  if (subtype === "BOGO") {
+    bogoBuyVariantId = Number(body.bogo_buy_variant_id);
+    bogoGetVariantId = Number(body.bogo_get_variant_id);
+    if (!Number.isInteger(bogoBuyVariantId) || bogoBuyVariantId <= 0 || !Number.isInteger(bogoGetVariantId) || bogoGetVariantId <= 0) {
+      return { ok: false, message: "BOGO requires buy and get variants." };
+    }
+    const pct = body.bogo_get_discount_percentage === undefined ? 10000 : Number(body.bogo_get_discount_percentage);
+    if (!Number.isInteger(pct) || pct < 1 || pct > 10000) {
+      return { ok: false, message: "BOGO get discount percentage must be between 0.01 and 100." };
+    }
+    bogoGetDiscountPercentage = pct;
+  }
   const isActive = body.is_active === undefined ? true : Boolean(body.is_active);
   return {
     ok: true,
@@ -110,6 +198,14 @@ const parseCreateDiscountBody = (
       max_discount_cap: maxCap,
       applies_to: ap,
       is_active: isActive,
+      discount_subtype: subtype,
+      permission_level: permissionLevel,
+      time_from: timeFrom,
+      time_to: timeTo,
+      applicable_days: applicableDays,
+      bogo_buy_variant_id: bogoBuyVariantId,
+      bogo_get_variant_id: bogoGetVariantId,
+      bogo_get_discount_percentage: bogoGetDiscountPercentage,
     },
   };
 };
@@ -176,6 +272,14 @@ router.post("/", (req, res) => {
         maxDiscountCap: discountType === "PERCENTAGE" ? (d.max_discount_cap as number | null) : null,
         appliesTo: (d.applies_to as string) ?? "ALL",
         isActive: d.is_active === false ? 0 : 1,
+        discountSubtype: d.discount_subtype as string,
+        permissionLevel: d.permission_level as string,
+        timeFrom: d.time_from as string | null,
+        timeTo: d.time_to as string | null,
+        applicableDays: d.applicable_days as string | null,
+        bogoBuyVariantId: d.bogo_buy_variant_id as number | null,
+        bogoGetVariantId: d.bogo_get_variant_id as number | null,
+        bogoGetDiscountPercentage: d.bogo_get_discount_percentage as number,
       })
       .returning()
       .get();
@@ -226,6 +330,14 @@ router.put("/:id", (req, res) => {
       maxDiscountCap?: number | null;
       appliesTo?: string;
       isActive?: number;
+      discountSubtype?: string;
+      permissionLevel?: string;
+      timeFrom?: string | null;
+      timeTo?: string | null;
+      applicableDays?: string | null;
+      bogoBuyVariantId?: number | null;
+      bogoGetVariantId?: number | null;
+      bogoGetDiscountPercentage?: number;
     } = {};
 
     if (body.name !== undefined) {
@@ -270,6 +382,69 @@ router.put("/:id", (req, res) => {
     }
     if (body.is_active !== undefined) {
       setObj.isActive = Boolean(body.is_active) ? 1 : 0;
+    }
+    if (body.discount_subtype !== undefined) {
+      const subtype = parseDiscountSubtype(body.discount_subtype);
+      if (!subtype) {
+        sendError(res, 400, "VALIDATION_ERROR", "discount_subtype must be STANDARD, HAPPY_HOUR, or BOGO.");
+        return;
+      }
+      setObj.discountSubtype = subtype;
+    }
+    if (body.permission_level !== undefined) {
+      const level = parsePermissionLevel(body.permission_level);
+      if (!level) {
+        sendError(res, 400, "VALIDATION_ERROR", "permission_level must be ANY or MANAGER.");
+        return;
+      }
+      setObj.permissionLevel = level;
+    }
+    if (body.time_from !== undefined) {
+      if (body.time_from == null || body.time_from === "") setObj.timeFrom = null;
+      else if (isValidTime(body.time_from)) setObj.timeFrom = body.time_from;
+      else {
+        sendError(res, 400, "VALIDATION_ERROR", "time_from must be HH:MM.");
+        return;
+      }
+    }
+    if (body.time_to !== undefined) {
+      if (body.time_to == null || body.time_to === "") setObj.timeTo = null;
+      else if (isValidTime(body.time_to)) setObj.timeTo = body.time_to;
+      else {
+        sendError(res, 400, "VALIDATION_ERROR", "time_to must be HH:MM.");
+        return;
+      }
+    }
+    if (body.applicable_days !== undefined) {
+      setObj.applicableDays = parseApplicableDays(body.applicable_days);
+      if (body.applicable_days != null && body.applicable_days !== "" && !setObj.applicableDays) {
+        sendError(res, 400, "VALIDATION_ERROR", "applicable_days must be day numbers 0–6.");
+        return;
+      }
+    }
+    if (body.bogo_buy_variant_id !== undefined) {
+      const v = body.bogo_buy_variant_id == null || body.bogo_buy_variant_id === "" ? null : Number(body.bogo_buy_variant_id);
+      if (v !== null && (!Number.isInteger(v) || v <= 0)) {
+        sendError(res, 400, "VALIDATION_ERROR", "bogo_buy_variant_id must be a valid variant id.");
+        return;
+      }
+      setObj.bogoBuyVariantId = v;
+    }
+    if (body.bogo_get_variant_id !== undefined) {
+      const v = body.bogo_get_variant_id == null || body.bogo_get_variant_id === "" ? null : Number(body.bogo_get_variant_id);
+      if (v !== null && (!Number.isInteger(v) || v <= 0)) {
+        sendError(res, 400, "VALIDATION_ERROR", "bogo_get_variant_id must be a valid variant id.");
+        return;
+      }
+      setObj.bogoGetVariantId = v;
+    }
+    if (body.bogo_get_discount_percentage !== undefined) {
+      const pct = Number(body.bogo_get_discount_percentage);
+      if (!Number.isInteger(pct) || pct < 1 || pct > 10000) {
+        sendError(res, 400, "VALIDATION_ERROR", "BOGO get discount percentage must be between 0.01 and 100.");
+        return;
+      }
+      setObj.bogoGetDiscountPercentage = pct;
     }
     if (body.max_discount_cap !== undefined) {
       if (body.max_discount_cap === null || body.max_discount_cap === "") {

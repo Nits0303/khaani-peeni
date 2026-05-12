@@ -3,7 +3,7 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { eq } from "drizzle-orm";
 import { getDb, getSqlite } from "../db";
-import { outletConfig, roles, users } from "../db/schema";
+import { branches, outletConfig, roles, users } from "../db/schema";
 import { toDisplayName } from "../lib/display-name";
 import { sendError, sendSuccess } from "../lib/api-response";
 
@@ -38,6 +38,10 @@ setupRouter.get("/status", (_req, res) => {
 });
 
 interface CompleteBody {
+  step0?: {
+    branchName?: string;
+    branchCode?: string;
+  };
   step1?: {
     shopName?: string;
     outletType?: string;
@@ -72,7 +76,15 @@ setupRouter.post("/complete", (req, res) => {
 
     const body = req.body as CompleteBody;
     const s1 = body.step1;
+    const s0 = body.step0;
     const s2 = body.step2;
+    const branchName = typeof s0?.branchName === "string" ? s0.branchName.trim() : "";
+    const branchCode = typeof s0?.branchCode === "string" ? s0.branchCode.trim().toUpperCase() : "";
+    if (!branchName || !/^[A-Z0-9]{2,6}$/.test(branchCode)) {
+      sendError(res, 400, "VALIDATION_ERROR", "Branch details are incomplete.");
+      return;
+    }
+
     const s3 = body.step3 ?? {};
 
     const requestedOutletTypes =
@@ -155,6 +167,19 @@ setupRouter.post("/complete", (req, res) => {
     const username = s2.username;
 
     getSqlite().transaction(() => {
+      db.insert(branches)
+        .values({
+          id: branchId,
+          name: branchName,
+          code: branchCode,
+          targetSales: 0,
+          isActive: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        })
+        .onConflictDoNothing()
+        .run();
+
       db.insert(outletConfig)
         .values({
           shopName,
@@ -176,6 +201,8 @@ setupRouter.post("/complete", (req, res) => {
         .values({
           name: fullName,
           username,
+          branchId: null,
+          isSuperAdmin: 1,
           passwordHash,
           roleId: adminRole.id,
           isActive: 1,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { FileSearch } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
+import { DatePicker } from "@renderer/components/ui/date-picker";
 import { Badge } from "@renderer/components/ui/badge";
 import { Label } from "@renderer/components/ui/label";
 import { TextInput } from "@renderer/components/forms/TextInput";
@@ -425,28 +426,28 @@ export const AuditLogsSection = (): JSX.Element => {
           </div>
           {datePreset === "CUSTOM" ? (
             <>
-              <div className="w-40 space-y-1.5">
+              <div className="w-44 space-y-1.5">
                 <Label className="text-fg-white">From</Label>
-                <input
-                  type="date"
-                  className="w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white"
+                <DatePicker
                   value={customFrom}
-                  onChange={(e) => {
-                    setCustomFrom(e.target.value);
+                  max={customTo || undefined}
+                  onChange={(next) => {
+                    setCustomFrom(next);
                     setPage(1);
                   }}
+                  placeholder="From"
                 />
               </div>
-              <div className="w-40 space-y-1.5">
+              <div className="w-44 space-y-1.5">
                 <Label className="text-fg-white">To</Label>
-                <input
-                  type="date"
-                  className="w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white"
+                <DatePicker
                   value={customTo}
-                  onChange={(e) => {
-                    setCustomTo(e.target.value);
+                  min={customFrom || undefined}
+                  onChange={(next) => {
+                    setCustomTo(next);
                     setPage(1);
                   }}
+                  placeholder="To"
                 />
               </div>
             </>

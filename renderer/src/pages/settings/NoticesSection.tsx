@@ -4,6 +4,7 @@ import { Pin, Plus, Trash2 } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Label } from "@renderer/components/ui/label";
+import { DateTimePicker } from "@renderer/components/ui/date-picker";
 import { ConfirmationModal } from "@renderer/components/modals/ConfirmationModal";
 import { SettingsSectionShell } from "@renderer/pages/settings/SettingsSectionShell";
 import { ApiError, apiDelete, apiGet, apiPost, apiPut, getApiErrorMessage } from "@renderer/lib/api";
@@ -287,12 +288,13 @@ function NoticeEditor({
               </div>
               <div>
                 <Label>Expires At</Label>
-                <Input
-                  className="mt-1"
-                  type="datetime-local"
-                  value={expiresAt}
-                  onChange={(e) => setExpiresAt(e.target.value)}
-                />
+                <div className="mt-1">
+                  <DateTimePicker
+                    value={expiresAt}
+                    onChange={setExpiresAt}
+                    placeholder="No expiry"
+                  />
+                </div>
               </div>
               <label className="mt-6 inline-flex items-center gap-2 text-sm text-fg-muted">
                 <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />

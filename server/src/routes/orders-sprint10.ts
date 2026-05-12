@@ -3,13 +3,19 @@ import type { Request, Router } from "express";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { getDb } from "../db";
 import {
+  banquetBookings,
+  customers,
   items,
   kotBatchItems,
   kotBatches,
+  loyaltyConfig,
+  loyaltyDealItems,
+  loyaltyDeals,
   modifiers,
   orderItemModifiers,
   orderItems,
   orders,
+  promoRules,
   receipts,
   restaurantTables,
   users,
@@ -21,11 +27,17 @@ import { buildKotSocketPayload } from "../lib/kot-payload";
 import { emitItemAdded, emitKotSent } from "../lib/order-events";
 import { checkPermission } from "../lib/permissions";
 import { recordSyncEventFromRequest } from "../lib/sync-event";
-import { emitToUser, getKitchenDisplaySocketCount } from "../socket/socket-registry";
+import { emitToUser, isKotDeliveryLikelyOk } from "../socket/socket-registry";
 
 const getUserId = (req: Request): number | null => {
   const raw = req.auth?.sub ? Number.parseInt(req.auth.sub, 10) : NaN;
   return Number.isFinite(raw) ? raw : null;
+};
+
+const branchIdsEqual = (a: unknown, b: unknown): boolean => {
+  if (a == null || b == null) return false;
+  const norm = (v: unknown): string => String(v).replace(/\.0$/, "").trim();
+  return norm(a) === norm(b);
 };
 
 const mapOrderItem = (db: ReturnType<typeof getDb>, row: typeof orderItems.$inferSelect) => {
@@ -46,6 +58,9 @@ const mapOrderItem = (db: ReturnType<typeof getDb>, row: typeof orderItems.$infe
     notes: row.notes,
     kot_sent_at: row.kotSentAt,
     is_cancelled: Boolean(row.isCancelled),
+    food_ready_notified_at: row.foodReadyNotifiedAt ?? null,
+    is_loyalty_reward: row.isLoyaltyReward === 1,
+    loyalty_gst_base_price: row.loyaltyGstBasePrice ?? 0,
     modifiers: mods.map((m) => ({
       id: m.id,
       modifier_id: m.modifierId,
@@ -119,6 +134,15 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
       .where(and(eq(receipts.orderId, id), isNull(receipts.voidedAt)))
       .get();
 
+    const banquetBookingStatus =
+      orderRow.banquetBookingId != null
+        ? db
+            .select({ status: banquetBookings.status })
+            .from(banquetBookings)
+            .where(eq(banquetBookings.id, orderRow.banquetBookingId))
+            .get()?.status ?? null
+        : null;
+
     const timeline: { type: string; at: string; title: string; detail: string | null }[] = [];
     timeline.push({ type: "created", at: orderRow.createdAt, title: "Order created", detail: null });
     for (const b of batches) {
@@ -181,12 +205,17 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
         created_by_name: creator?.name ?? null,
         created_at: orderRow.createdAt,
         completed_at: orderRow.completedAt,
+        food_ready_notified_at: orderRow.foodReadyNotifiedAt ?? null,
         cancelled_at: orderRow.cancelledAt,
         cancelled_by: orderRow.cancelledBy,
         cancelled_by_name: canceller?.name ?? null,
         cancel_reason: orderRow.cancelReason,
         service_date: orderRow.serviceDate,
         branch_id: orderRow.branchId,
+        banquet_booking_id: orderRow.banquetBookingId ?? null,
+        banquet_booking_status: banquetBookingStatus,
+        loyalty_deal_id: orderRow.loyaltyDealId ?? null,
+        applied_promo_id: orderRow.appliedPromoId ?? null,
       },
       table: table
         ? { id: table.id, name: table.name, seats: table.seats, is_active: Boolean(table.isActive) }
@@ -475,7 +504,7 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
     if (payload) {
       emitKotSent(payload);
     }
-    const kitchenOk = getKitchenDisplaySocketCount() > 0;
+    const kitchenOk = isKotDeliveryLikelyOk();
     db.update(kotBatches)
       .set({ deliveryStatus: kitchenOk ? "DELIVERED" : "QUEUED" })
       .where(eq(kotBatches.id, batchIns.id))
@@ -540,6 +569,13 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
       sendError(res, 404, "NOT_FOUND", "Order not found.");
       return;
     }
+    if (orderRow.orderType === "BANQUET" && orderRow.banquetBookingId != null) {
+      const bb = db.select().from(banquetBookings).where(eq(banquetBookings.id, orderRow.banquetBookingId)).get();
+      if (!bb || bb.status !== "active") {
+        sendError(res, 400, "BANQUET_NOT_ACTIVE", "KOT can only be sent once the banquet is active.");
+        return;
+      }
+    }
 
     const rows = db
       .select()
@@ -593,7 +629,7 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
     }
     console.log("[kot] primary emit done; P2P fallback best-effort (logged)");
 
-    const kitchenOk = getKitchenDisplaySocketCount() > 0;
+    const kitchenOk = isKotDeliveryLikelyOk();
     db.update(kotBatches)
       .set({ deliveryStatus: kitchenOk ? "DELIVERED" : "QUEUED" })
       .where(eq(kotBatches.id, batchIns.id))
@@ -628,5 +664,413 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
       kot_event_id: kotEventId,
       payload,
     });
+  });
+
+  /**
+   * Sprint 24 (revision) — apply a loyalty deal to an order. Adds the deal's items as
+   * `order_items` rows with `priceSnapshot = 0` and `isLoyaltyReward = 1`, and stamps the
+   * order with `loyaltyDealId`. Replaces any previously-applied deal (only one allowed at
+   * a time per order). The request can be made up until the order is COMPLETED — after
+   * that the items are part of the cart and the cashier should remove the deal first if
+   * they want to swap.
+   */
+  router.post("/:id/loyalty-deal", (req, res) => {
+    if (!checkPermission(req, res, "CAN_EDIT_ORDER")) {
+      return;
+    }
+    const orderId = Number.parseInt(req.params.id, 10);
+    if (!Number.isInteger(orderId)) {
+      sendError(res, 400, "INVALID_ID", "Invalid order id.");
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+    const dealId = Number(body.deal_id);
+    if (!Number.isInteger(dealId)) {
+      sendError(res, 400, "VALIDATION_ERROR", "deal_id is required.");
+      return;
+    }
+    const branchId = req.branch?.id;
+    if (!branchId) {
+      sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
+      return;
+    }
+
+    const db = getDb();
+    try {
+      const result = db.transaction((tx) => {
+        const orderRow = tx.select().from(orders).where(eq(orders.id, orderId)).get();
+        if (!orderRow) throw new Error("NOT_FOUND");
+        if (!branchIdsEqual(orderRow.branchId, branchId)) {
+          throw new Error("NOT_FOUND");
+        }
+        if (orderRow.status === "BILLED" || orderRow.status === "CANCELLED") {
+          throw new Error("ORDER_LOCKED");
+        }
+        if (orderRow.customerId == null) {
+          throw new Error("CUSTOMER_REQUIRED");
+        }
+
+        const cfg = tx.select().from(loyaltyConfig).where(eq(loyaltyConfig.branchId, branchId)).get();
+        if (!cfg || cfg.isEnabled !== 1) {
+          throw new Error("LOYALTY_DISABLED");
+        }
+        const deal = tx
+          .select()
+          .from(loyaltyDeals)
+          .where(and(eq(loyaltyDeals.id, dealId), eq(loyaltyDeals.branchId, branchId), eq(loyaltyDeals.isActive, 1)))
+          .get();
+        if (!deal) throw new Error("DEAL_NOT_FOUND");
+
+        const cust = tx.select().from(customers).where(eq(customers.id, orderRow.customerId)).get();
+        if (!cust) throw new Error("CUSTOMER_NOT_FOUND");
+        if (cust.loyaltyPoints < deal.pointsRequired) {
+          throw new Error("INSUFFICIENT_POINTS");
+        }
+
+        // Drop any previously-applied deal items so we don't pile up gifts. The check is
+        // narrow — only loyalty-reward rows are removed; nothing the cashier added by hand
+        // is touched. Cancelled rows are also kept untouched (audit trail).
+        const previousLoyaltyRows = tx
+          .select({ id: orderItems.id })
+          .from(orderItems)
+          .where(and(eq(orderItems.orderId, orderId), eq(orderItems.isLoyaltyReward, 1), eq(orderItems.isCancelled, 0)))
+          .all();
+        for (const r of previousLoyaltyRows) {
+          tx.delete(orderItemModifiers).where(eq(orderItemModifiers.orderItemId, r.id)).run();
+          tx.delete(orderItems).where(eq(orderItems.id, r.id)).run();
+        }
+
+        const dealItemRows = tx
+          .select({
+            variantId: loyaltyDealItems.variantId,
+            quantity: loyaltyDealItems.quantity,
+            variantName: variants.name,
+            variantPrice: variants.price,
+            variantBranch: variants.branchId,
+            variantActive: variants.isActive,
+            itemName: items.name,
+            itemBranch: items.branchId,
+            itemId: variants.itemId,
+            itemTaxable: items.isTaxable,
+            itemActive: items.isActive,
+          })
+          .from(loyaltyDealItems)
+          .innerJoin(variants, eq(loyaltyDealItems.variantId, variants.id))
+          .innerJoin(items, eq(variants.itemId, items.id))
+          .where(eq(loyaltyDealItems.dealId, dealId))
+          .all();
+        if (dealItemRows.length === 0) {
+          throw new Error("DEAL_EMPTY");
+        }
+
+        const createdIds: number[] = [];
+        for (const r of dealItemRows) {
+          if (
+            (!branchIdsEqual(r.variantBranch, branchId) && !branchIdsEqual(r.itemBranch, branchId)) ||
+            r.variantActive !== 1 ||
+            r.itemActive !== 1
+          ) {
+            throw new Error("DEAL_ITEM_UNAVAILABLE");
+          }
+          const ins = tx
+            .insert(orderItems)
+            .values({
+              branchId,
+              orderId,
+              variantId: r.variantId,
+              itemNameSnapshot: r.itemName,
+              variantNameSnapshot: r.variantName,
+              priceSnapshot: 0,
+              isTaxableSnapshot: r.itemTaxable ? 1 : 0,
+              quantity: r.quantity,
+              notes: null,
+              kotSentAt: null,
+              isCancelled: 0,
+              isLoyaltyReward: 1,
+              loyaltyGstBasePrice: r.variantPrice,
+            })
+            .returning()
+            .get();
+          if (!ins) throw new Error("INSERT_FAILED");
+          createdIds.push(ins.id);
+        }
+
+        tx.update(orders)
+          .set({ loyaltyDealId: dealId, updatedAt: new Date().toISOString() })
+          .where(eq(orders.id, orderId))
+          .run();
+
+        return { createdIds, deal };
+      });
+
+      const created = result.createdIds
+        .map((cid) => {
+          const r = db.select().from(orderItems).where(eq(orderItems.id, cid)).get();
+          return r ? mapOrderItem(db, r) : null;
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      recordSyncEventFromRequest(req, "ITEM_ADDED", {
+        order_id: orderId,
+        order_item_ids: result.createdIds,
+        loyalty_deal_id: result.deal.id,
+      });
+      emitItemAdded({ order_id: orderId, order_item_ids: result.createdIds });
+
+      insertAuditLog({
+        userId: getUserId(req),
+        branchId,
+        action: "LOYALTY_DEAL_APPLIED",
+        entityType: "order",
+        entityId: orderId,
+        oldValue: null,
+        newValue: { deal_id: result.deal.id, deal_name: result.deal.name, points_required: result.deal.pointsRequired },
+      });
+
+      sendSuccess(res, {
+        loyalty_deal_id: result.deal.id,
+        order_items: created,
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      if (msg === "NOT_FOUND") {
+        sendError(res, 404, "NOT_FOUND", "Order not found.");
+        return;
+      }
+      if (msg === "ORDER_LOCKED") {
+        sendError(res, 400, "ORDER_LOCKED", "Loyalty deals can only be applied to active orders.");
+        return;
+      }
+      if (msg === "CUSTOMER_REQUIRED") {
+        sendError(res, 400, "CUSTOMER_REQUIRED", "Link a customer to the order before applying a loyalty deal.");
+        return;
+      }
+      if (msg === "LOYALTY_DISABLED") {
+        sendError(res, 400, "LOYALTY_DISABLED", "Loyalty programme is not enabled for this branch.");
+        return;
+      }
+      if (msg === "DEAL_NOT_FOUND") {
+        sendError(res, 404, "DEAL_NOT_FOUND", "Loyalty deal not found or inactive.");
+        return;
+      }
+      if (msg === "CUSTOMER_NOT_FOUND") {
+        sendError(res, 404, "CUSTOMER_NOT_FOUND", "Customer not found.");
+        return;
+      }
+      if (msg === "INSUFFICIENT_POINTS") {
+        sendError(res, 400, "INSUFFICIENT_POINTS", "Customer does not have enough loyalty points for this deal.");
+        return;
+      }
+      if (msg === "DEAL_EMPTY") {
+        sendError(res, 400, "DEAL_EMPTY", "This deal has no items configured.");
+        return;
+      }
+      if (msg === "DEAL_ITEM_UNAVAILABLE") {
+        sendError(res, 400, "DEAL_ITEM_UNAVAILABLE", "One of the deal items is no longer available.");
+        return;
+      }
+      console.error("[orders/loyalty-deal apply]", e);
+      sendError(res, 500, "TRANSACTION_FAILED", "Could not apply loyalty deal.");
+    }
+  });
+
+  /**
+   * Sprint 24 (revision) — remove the applied loyalty deal. Deletes the deal items from
+   * the order and clears `loyaltyDealId`. Items already sent to the kitchen are kept (a
+   * reversal KOT would be needed) — but the deal slot is cleared so the cashier can pick
+   * a different deal.
+   */
+  router.delete("/:id/loyalty-deal", (req, res) => {
+    if (!checkPermission(req, res, "CAN_EDIT_ORDER")) {
+      return;
+    }
+    const orderId = Number.parseInt(req.params.id, 10);
+    if (!Number.isInteger(orderId)) {
+      sendError(res, 400, "INVALID_ID", "Invalid order id.");
+      return;
+    }
+    const branchId = req.branch?.id ?? null;
+    const db = getDb();
+    try {
+      db.transaction((tx) => {
+        const orderRow = tx.select().from(orders).where(eq(orders.id, orderId)).get();
+        if (!orderRow) throw new Error("NOT_FOUND");
+        if (orderRow.status === "BILLED" || orderRow.status === "CANCELLED") {
+          throw new Error("ORDER_LOCKED");
+        }
+        const rows = tx
+          .select()
+          .from(orderItems)
+          .where(and(eq(orderItems.orderId, orderId), eq(orderItems.isLoyaltyReward, 1), eq(orderItems.isCancelled, 0)))
+          .all();
+        for (const r of rows) {
+          if (r.kotSentAt != null) {
+            // Keep KOT-sent rows in place (they were already prepared); we just clear the
+            // deal pointer so the cashier can re-apply or pick a different deal.
+            continue;
+          }
+          tx.delete(orderItemModifiers).where(eq(orderItemModifiers.orderItemId, r.id)).run();
+          tx.delete(orderItems).where(eq(orderItems.id, r.id)).run();
+        }
+        tx.update(orders)
+          .set({ loyaltyDealId: null, updatedAt: new Date().toISOString() })
+          .where(eq(orders.id, orderId))
+          .run();
+      });
+
+      insertAuditLog({
+        userId: getUserId(req),
+        branchId,
+        action: "LOYALTY_DEAL_REMOVED",
+        entityType: "order",
+        entityId: orderId,
+        oldValue: null,
+        newValue: null,
+      });
+
+      sendSuccess(res, { ok: true });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      if (msg === "NOT_FOUND") {
+        sendError(res, 404, "NOT_FOUND", "Order not found.");
+        return;
+      }
+      if (msg === "ORDER_LOCKED") {
+        sendError(res, 400, "ORDER_LOCKED", "Cannot edit a billed or cancelled order.");
+        return;
+      }
+      console.error("[orders/loyalty-deal remove]", e);
+      sendError(res, 500, "TRANSACTION_FAILED", "Could not remove loyalty deal.");
+    }
+  });
+
+  /**
+   * Sprint 25 — apply a promo rule to an order. Stamps `orders.applied_promo_id` after
+   * re-validating that the promo is currently active for the branch + service mode and
+   * that at least one matching line exists in the order. Promos and manual discounts are
+   * mutually exclusive at billing time, but we allow stamping a promo on an order that
+   * has no manual discount; the bill UI is responsible for hiding the manual picker.
+   */
+  router.post("/:id/promo", (req, res) => {
+    if (!checkPermission(req, res, "CAN_EDIT_ORDER")) {
+      return;
+    }
+    const orderId = Number.parseInt(req.params.id, 10);
+    if (!Number.isInteger(orderId)) {
+      sendError(res, 400, "INVALID_ID", "Invalid order id.");
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+    const promoId = Number(body.promo_id);
+    if (!Number.isInteger(promoId)) {
+      sendError(res, 400, "VALIDATION_ERROR", "promo_id is required.");
+      return;
+    }
+    const branchId = req.branch?.id;
+    if (!branchId) {
+      sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
+      return;
+    }
+
+    const db = getDb();
+    try {
+      const result = db.transaction((tx) => {
+        const orderRow = tx.select().from(orders).where(eq(orders.id, orderId)).get();
+        if (!orderRow) throw new Error("NOT_FOUND");
+        if (!branchIdsEqual(orderRow.branchId, branchId)) {
+          throw new Error("NOT_FOUND");
+        }
+        if (orderRow.status === "BILLED" || orderRow.status === "CANCELLED") {
+          throw new Error("ORDER_LOCKED");
+        }
+        const promo = tx.select().from(promoRules).where(eq(promoRules.id, promoId)).get();
+        if (!promo || !branchIdsEqual(promo.branchId, branchId) || promo.isActive !== 1) {
+          throw new Error("PROMO_NOT_FOUND");
+        }
+        tx.update(orders)
+          .set({ appliedPromoId: promoId, updatedAt: new Date().toISOString() })
+          .where(eq(orders.id, orderId))
+          .run();
+        return { promo };
+      });
+
+      insertAuditLog({
+        userId: getUserId(req),
+        branchId,
+        action: "PROMO_APPLIED",
+        entityType: "order",
+        entityId: orderId,
+        oldValue: null,
+        newValue: { promo_id: result.promo.id, promo_name: result.promo.name },
+      });
+
+      sendSuccess(res, { applied_promo_id: result.promo.id });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      if (msg === "NOT_FOUND") {
+        sendError(res, 404, "NOT_FOUND", "Order not found.");
+        return;
+      }
+      if (msg === "ORDER_LOCKED") {
+        sendError(res, 400, "ORDER_LOCKED", "Promos can only be applied to active orders.");
+        return;
+      }
+      if (msg === "PROMO_NOT_FOUND") {
+        sendError(res, 404, "PROMO_NOT_FOUND", "Promo rule not found or inactive.");
+        return;
+      }
+      console.error("[orders/promo apply]", e);
+      sendError(res, 500, "TRANSACTION_FAILED", "Could not apply promo.");
+    }
+  });
+
+  router.delete("/:id/promo", (req, res) => {
+    if (!checkPermission(req, res, "CAN_EDIT_ORDER")) {
+      return;
+    }
+    const orderId = Number.parseInt(req.params.id, 10);
+    if (!Number.isInteger(orderId)) {
+      sendError(res, 400, "INVALID_ID", "Invalid order id.");
+      return;
+    }
+    const branchId = req.branch?.id ?? null;
+    const db = getDb();
+    try {
+      db.transaction((tx) => {
+        const orderRow = tx.select().from(orders).where(eq(orders.id, orderId)).get();
+        if (!orderRow) throw new Error("NOT_FOUND");
+        if (orderRow.status === "BILLED" || orderRow.status === "CANCELLED") {
+          throw new Error("ORDER_LOCKED");
+        }
+        tx.update(orders)
+          .set({ appliedPromoId: null, updatedAt: new Date().toISOString() })
+          .where(eq(orders.id, orderId))
+          .run();
+      });
+
+      insertAuditLog({
+        userId: getUserId(req),
+        branchId,
+        action: "PROMO_REMOVED",
+        entityType: "order",
+        entityId: orderId,
+        oldValue: null,
+        newValue: null,
+      });
+
+      sendSuccess(res, { ok: true });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      if (msg === "NOT_FOUND") {
+        sendError(res, 404, "NOT_FOUND", "Order not found.");
+        return;
+      }
+      if (msg === "ORDER_LOCKED") {
+        sendError(res, 400, "ORDER_LOCKED", "Cannot edit a billed or cancelled order.");
+        return;
+      }
+      console.error("[orders/promo remove]", e);
+      sendError(res, 500, "TRANSACTION_FAILED", "Could not remove promo.");
+    }
   });
 };

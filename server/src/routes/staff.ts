@@ -2,11 +2,12 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
-import { roles, sessions, users } from "../db/schema";
+import { attendance, outletConfig, roles, sessions, users } from "../db/schema";
 import { insertAuditLog } from "../lib/audit-log";
 import { toDisplayName } from "../lib/display-name";
 import { sendError, sendSuccess } from "../lib/api-response";
 import { checkPermission } from "../lib/permissions";
+import { outletLocalDateString } from "../lib/outlet-time";
 
 const router = Router();
 
@@ -20,6 +21,7 @@ const serializeStaff = (row: {
   roleName: string;
   isActive: number;
   pin: string | null;
+  shift?: string | null;
   createdAt: string;
   updatedAt: string;
 }) => ({
@@ -30,6 +32,7 @@ const serializeStaff = (row: {
   roleName: row.roleName,
   isActive: row.isActive,
   pin: row.pin,
+  shift: row.shift ?? null,
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
 });
@@ -72,12 +75,18 @@ router.get("/check-username", (req, res) => {
 
 router.get("/", (req, res) => {
   const p = req.auth?.permissions ?? [];
-  if (!p.includes("CAN_MANAGE_STAFF") && !p.includes("CAN_CONFIGURE_SETTINGS")) {
+  if (
+    !p.includes("CAN_MANAGE_STAFF") &&
+    !p.includes("CAN_CONFIGURE_SETTINGS") &&
+    !p.includes("CAN_MANAGE_STAFF_ATTENDANCE") &&
+    !p.includes("CAN_CREATE_WARNING")
+  ) {
     sendError(res, 403, "FORBIDDEN", "You do not have permission to perform this action.");
     return;
   }
   try {
     const db = getDb();
+    const branchId = req.branch?.id ?? null;
     const rows = db
       .select({
         id: users.id,
@@ -87,13 +96,33 @@ router.get("/", (req, res) => {
         roleName: roles.name,
         isActive: users.isActive,
         pin: users.pin,
+        shift: users.shift,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
       .from(users)
       .innerJoin(roles, eq(users.roleId, roles.id))
+      .where(branchId ? eq(users.branchId, branchId) : sql`1 = 1`)
       .orderBy(asc(users.name))
       .all();
+
+    // Today (outlet-local) for the today_attendance projection.
+    const tz = db.select({ timezone: outletConfig.timezone }).from(outletConfig).limit(1).get()?.timezone ?? "UTC";
+    const today = outletLocalDateString(tz);
+    const attendanceRows = branchId
+      ? db
+          .select({
+            userId: attendance.userId,
+            status: attendance.status,
+            markedBy: attendance.markedBy,
+            markedByName: users.name,
+          })
+          .from(attendance)
+          .leftJoin(users, eq(attendance.markedBy, users.id))
+          .where(and(eq(attendance.branchId, branchId), eq(attendance.date, today)))
+          .all()
+      : [];
+    const attendanceByUser = new Map(attendanceRows.map((r) => [r.userId, r]));
 
     const activeAdminCount = db
       .select({ count: sql<number>`count(*)` })
@@ -103,7 +132,15 @@ router.get("/", (req, res) => {
       .get()?.count ?? 0;
 
     sendSuccess(res, {
-      staff: rows.map(serializeStaff),
+      staff: rows.map((row) => {
+        const today = attendanceByUser.get(row.id);
+        return {
+          ...serializeStaff(row),
+          today_attendance: today
+            ? { status: today.status, marked_by: today.markedBy, marked_by_name: today.markedByName ?? null }
+            : null,
+        };
+      }),
       activeAdminCount,
     });
   } catch (e) {
@@ -129,6 +166,13 @@ router.post("/", (req, res) => {
         : typeof pinRaw === "string"
           ? pinRaw.trim()
           : null;
+    // Branch context is required so the new user is scoped to a single branch. Without
+    // this, downstream branch-aware queries (loyalty, menu, etc.) silently break for
+    // the user because their `branch_id` would be null after creation.
+    const activeBranchId =
+      typeof req.branch?.id === "string" || typeof req.branch?.id === "number"
+        ? String(req.branch.id).replace(/\.0$/, "")
+        : null;
 
     if (!name || !username || !password) {
       sendError(res, 400, "VALIDATION_ERROR", "Name, username, and password are required.");
@@ -178,6 +222,7 @@ router.post("/", (req, res) => {
         username,
         passwordHash,
         roleId,
+        branchId: activeBranchId,
         isActive: 1,
         pin: pin && pin.length > 0 ? pin : null,
         updatedAt: now,
@@ -194,6 +239,7 @@ router.post("/", (req, res) => {
         roleName: roles.name,
         isActive: users.isActive,
         pin: users.pin,
+        shift: users.shift,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
@@ -245,6 +291,7 @@ router.put("/:id/deactivate", (req, res) => {
         roleName: roles.name,
         isActive: users.isActive,
         pin: users.pin,
+        shift: users.shift,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
@@ -296,6 +343,7 @@ router.put("/:id/deactivate", (req, res) => {
         roleName: roles.name,
         isActive: users.isActive,
         pin: users.pin,
+        shift: users.shift,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
@@ -469,6 +517,7 @@ router.put("/:id", (req, res) => {
           roleName: roles.name,
           isActive: users.isActive,
           pin: users.pin,
+          shift: users.shift,
           createdAt: users.createdAt,
           updatedAt: users.updatedAt,
         })
@@ -508,6 +557,7 @@ router.put("/:id", (req, res) => {
         roleName: roles.name,
         isActive: users.isActive,
         pin: users.pin,
+        shift: users.shift,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
@@ -537,6 +587,137 @@ router.put("/:id", (req, res) => {
     sendSuccess(res, serializeStaff(updated));
   } catch (e) {
     console.error("[staff/update]", e);
+    sendError(res, 500, "SERVER_ERROR", "Something went wrong. Please try again.");
+  }
+});
+
+router.get("/:id/salary", (req, res) => {
+  try {
+    const branchId = req.branch?.id;
+    const id = Number(req.params.id);
+    if (!branchId || !Number.isInteger(id)) {
+      sendError(res, 400, "VALIDATION_ERROR", "Invalid staff id.");
+      return;
+    }
+    const row = getDb()
+      .select({ salary: users.baseSalary })
+      .from(users)
+      .where(and(eq(users.id, id), eq(users.branchId, branchId)))
+      .get();
+    if (!row) {
+      sendError(res, 404, "NOT_FOUND", "Staff member not found.");
+      return;
+    }
+    sendSuccess(res, { salary: row.salary ?? 0 });
+  } catch (e) {
+    console.error("[staff/salary]", e);
+    sendError(res, 500, "SERVER_ERROR", "Something went wrong. Please try again.");
+  }
+});
+
+router.put("/:id/salary-shift", (req, res) => {
+  try {
+    const branchId = req.branch?.id;
+    const requesterId = Number(req.auth?.sub ?? "");
+    const id = Number(req.params.id);
+    if (!branchId || !Number.isInteger(requesterId) || !Number.isInteger(id)) {
+      sendError(res, 400, "VALIDATION_ERROR", "Invalid staff id.");
+      return;
+    }
+    const canManage = (req.auth?.permissions ?? []).includes("CAN_MANAGE_STAFF");
+    if (requesterId !== id && !canManage) {
+      sendError(res, 403, "FORBIDDEN", "You can only update your own shift.");
+      return;
+    }
+
+    const patch: Partial<typeof users.$inferInsert> = { updatedAt: new Date().toISOString() };
+    const hasSalary = Object.prototype.hasOwnProperty.call(req.body ?? {}, "base_salary");
+    const hasShift = Object.prototype.hasOwnProperty.call(req.body ?? {}, "shift");
+    if (hasSalary) {
+      if (!canManage) {
+        sendError(res, 403, "FORBIDDEN", "You do not have permission to update salary.");
+        return;
+      }
+      const salary = Number(req.body?.base_salary);
+      if (!Number.isFinite(salary) || salary < 0) {
+        sendError(res, 400, "VALIDATION_ERROR", "base_salary must be a non-negative number.");
+        return;
+      }
+      patch.baseSalary = Math.trunc(salary);
+    }
+    if (hasShift) {
+      const shift = req.body?.shift;
+      if (shift == null || shift === "") {
+        patch.shift = null;
+      } else if (
+        typeof shift === "string" &&
+        ["MORNING", "AFTERNOON", "EVENING", "NIGHT", "FULL_DAY", "SPLIT_SHIFT"].includes(shift)
+      ) {
+        patch.shift = shift;
+      } else {
+        sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "shift must be one of MORNING, AFTERNOON, EVENING, NIGHT, FULL_DAY, SPLIT_SHIFT, or null."
+        );
+        return;
+      }
+    }
+    if (!hasSalary && !hasShift) {
+      sendError(res, 400, "VALIDATION_ERROR", "No updatable fields were provided.");
+      return;
+    }
+    const db = getDb();
+    const before = db
+      .select({ id: users.id, baseSalary: users.baseSalary, shift: users.shift })
+      .from(users)
+      .where(and(eq(users.id, id), eq(users.branchId, branchId)))
+      .get();
+    if (!before) {
+      sendError(res, 404, "NOT_FOUND", "Staff member not found.");
+      return;
+    }
+    db.update(users).set(patch).where(eq(users.id, id)).run();
+    const updated = db
+      .select({
+        id: users.id,
+        name: users.name,
+        username: users.username,
+        roleId: users.roleId,
+        isActive: users.isActive,
+        shift: users.shift,
+        createdAt: users.createdAt,
+        updatedAt: users.updatedAt,
+      })
+      .from(users)
+      .where(eq(users.id, id))
+      .get();
+    if (hasSalary) {
+      insertAuditLog({
+        userId: requesterId,
+        branchId,
+        action: "STAFF_SALARY_UPDATED",
+        entityType: "staff",
+        entityId: id,
+        oldValue: { base_salary: before.baseSalary },
+        newValue: { base_salary: patch.baseSalary ?? before.baseSalary },
+      });
+    }
+    if (hasShift) {
+      insertAuditLog({
+        userId: requesterId,
+        branchId,
+        action: "STAFF_SHIFT_UPDATED",
+        entityType: "staff",
+        entityId: id,
+        oldValue: { shift: before.shift },
+        newValue: { shift: patch.shift ?? null },
+      });
+    }
+    sendSuccess(res, updated);
+  } catch (e) {
+    console.error("[staff/salary-shift]", e);
     sendError(res, 500, "SERVER_ERROR", "Something went wrong. Please try again.");
   }
 });

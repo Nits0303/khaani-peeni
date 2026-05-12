@@ -18,17 +18,28 @@ export const ProtectedRoute = (): JSX.Element => {
 export const ProtectedPage = ({
   permission,
   anyOfPermissions,
+  authOnly,
   children,
 }: {
   permission?: string;
   anyOfPermissions?: string[];
+  /** Any authenticated user (e.g. Infrastructure canvas). */
+  authOnly?: boolean;
   children: ReactNode;
 }): JSX.Element => {
   const perms = useAuthStore((s) => s.permissions);
-  const allowed =
-    anyOfPermissions != null && anyOfPermissions.length > 0
+  const isSuperAdmin = useAuthStore((s) => s.isSuperAdmin);
+  const branchId = useAuthStore((s) => s.branchId);
+  const isGlobalMode = isSuperAdmin && branchId == null;
+  const allowed = authOnly
+    ? true
+    : anyOfPermissions != null && anyOfPermissions.length > 0
       ? anyOfPermissions.some((p) => perms.includes(p))
       : Boolean(permission && perms.includes(permission));
+
+  if (isGlobalMode && !permission?.includes("DASHBOARD") && permission !== "CAN_CONFIGURE_SETTINGS") {
+    return <AccessDenied message="Select a branch to access this module." />;
+  }
 
   if (!allowed) {
     return <AccessDenied />;

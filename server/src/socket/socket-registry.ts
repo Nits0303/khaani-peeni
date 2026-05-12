@@ -7,10 +7,17 @@ import { rolePermissions, users } from "../db/schema";
 import { and, eq } from "drizzle-orm";
 import { getJwtSecret } from "../auth/jwt-secret";
 
-type SocketMeta = { userId: number; roleId: number; deviceId: string | null; connectedAtMs: number };
+type SocketMeta = {
+  userId: number;
+  roleId: number;
+  branchId: string | null;
+  deviceId: string | null;
+  connectedAtMs: number;
+};
 const socketMeta = new Map<string, SocketMeta>();
 const userToSockets = new Map<number, Set<string>>();
 const roleToSockets = new Map<number, Set<string>>();
+const branchToSockets = new Map<string, Set<string>>();
 const kitchenDisplaySockets = new Set<string>();
 
 const addToIndex = (map: Map<number, Set<string>>, key: number, socketId: string): void => {
@@ -46,12 +53,26 @@ const registerAuthenticatedSocket = (
   socketId: string,
   userId: number,
   roleId: number,
+  branchId: string | null,
   deviceId: string | null
 ): void => {
+  /** Re-auth must not drop kitchen registration (REGISTER can run before AUTH on the same socket). */
+  const preserveKitchenDisplay = kitchenDisplaySockets.has(socketId);
   unregisterSocket(socketId);
-  socketMeta.set(socketId, { userId, roleId, deviceId, connectedAtMs: Date.now() });
+  socketMeta.set(socketId, { userId, roleId, branchId, deviceId, connectedAtMs: Date.now() });
   addToIndex(userToSockets, userId, socketId);
   addToIndex(roleToSockets, roleId, socketId);
+  if (branchId) {
+    let set = branchToSockets.get(branchId);
+    if (!set) {
+      set = new Set();
+      branchToSockets.set(branchId, set);
+    }
+    set.add(socketId);
+  }
+  if (preserveKitchenDisplay) {
+    kitchenDisplaySockets.add(socketId);
+  }
 };
 
 export const unregisterSocket = (socketId: string): void => {
@@ -62,6 +83,15 @@ export const unregisterSocket = (socketId: string): void => {
   }
   removeFromIndex(userToSockets, meta.userId, socketId);
   removeFromIndex(roleToSockets, meta.roleId, socketId);
+  if (meta.branchId) {
+    const set = branchToSockets.get(meta.branchId);
+    if (set) {
+      set.delete(socketId);
+      if (set.size === 0) {
+        branchToSockets.delete(meta.branchId);
+      }
+    }
+  }
   socketMeta.delete(socketId);
 };
 
@@ -70,6 +100,14 @@ export const registerKitchenDisplaySocket = (socketId: string): void => {
 };
 
 export const getKitchenDisplaySocketCount = (): number => kitchenDisplaySockets.size;
+
+/**
+ * Kitchen may receive `KOT_SENT` via broadcast without a reliable REGISTER count (timing, multi-tab).
+ * If at least one other socket is connected, treat delivery as acknowledged — avoids spurious
+ * "kitchen unreachable" when the pass actually received the ticket.
+ */
+export const isKotDeliveryLikelyOk = (): boolean =>
+  getKitchenDisplaySocketCount() > 0 || getConnectedClientCount() > 1;
 
 export const getConnectedClientCount = (): number => {
   const io = ioRef;
@@ -114,14 +152,20 @@ export const attachSocketRegistry = (io: Server): void => {
           return;
         }
         const secret = getJwtSecret();
-        const decoded = jwt.verify(token, secret) as JwtPayload & { roleId?: number };
+        const decoded = jwt.verify(token, secret) as JwtPayload & { roleId?: number; branchId?: string | null };
         const sub = typeof decoded.sub === "string" ? decoded.sub : String(decoded.sub ?? "");
         const userId = Number.parseInt(sub, 10);
         const roleId = decoded.roleId;
         if (!Number.isInteger(userId) || roleId === undefined || !Number.isInteger(roleId)) {
           return;
         }
-        registerAuthenticatedSocket(socket.id, userId, roleId, deviceId);
+        registerAuthenticatedSocket(
+          socket.id,
+          userId,
+          roleId,
+          typeof decoded.branchId === "string" ? decoded.branchId : null,
+          deviceId
+        );
       } catch {
         /* invalid token */
       }
@@ -158,12 +202,37 @@ export const emitToUser = (userId: number, eventName: string, payload: unknown):
   }
 };
 
-export const emitToRole = (roleId: number, eventName: string, payload: unknown): void => {
+export const emitToRole = (
+  roleId: number,
+  eventName: string,
+  payload: unknown,
+  branchId?: string | null
+): void => {
   const io = ioRef;
   if (!io) {
     return;
   }
   const set = roleToSockets.get(roleId);
+  if (!set) {
+    return;
+  }
+  for (const sid of set) {
+    if (branchId) {
+      const meta = socketMeta.get(sid);
+      if (!meta || meta.branchId !== branchId) {
+        continue;
+      }
+    }
+    io.to(sid).emit(eventName, payload);
+  }
+};
+
+export const emitToBranch = (branchId: string, eventName: string, payload: unknown): void => {
+  const io = ioRef;
+  if (!io) {
+    return;
+  }
+  const set = branchToSockets.get(branchId);
   if (!set) {
     return;
   }
@@ -181,12 +250,23 @@ export const emitToAll = (eventName: string, payload: unknown): void => {
 };
 
 /** Sprint 18 — CONFLICT_DETECTED and similar admin-only signals (CAN_CONFIGURE_SETTINGS roles). */
-export const emitToRolesWithPermission = (permission: string, eventName: string, payload: unknown): void => {
+export const emitToRolesWithPermission = (
+  permission: string,
+  eventName: string,
+  payload: unknown,
+  branchId?: string | null
+): void => {
   const db = getDb();
   const rows = db
     .select({ roleId: rolePermissions.roleId })
     .from(rolePermissions)
-    .where(and(eq(rolePermissions.permission, permission), eq(rolePermissions.granted, 1)))
+    .where(
+      and(
+        eq(rolePermissions.permission, permission),
+        eq(rolePermissions.granted, 1),
+        branchId ? eq(rolePermissions.branchId, branchId) : undefined
+      )
+    )
     .all();
   const seen = new Set<number>();
   for (const r of rows) {
@@ -194,6 +274,6 @@ export const emitToRolesWithPermission = (permission: string, eventName: string,
       continue;
     }
     seen.add(r.roleId);
-    emitToRole(r.roleId, eventName, payload);
+    emitToRole(r.roleId, eventName, payload, branchId);
   }
 };

@@ -1,0 +1,89 @@
+export type TableCanvasStatus = "available" | "occupied" | "billing" | "merged" | "locked";
+
+export type LayoutTable = {
+  id: number;
+  section_id: number;
+  name: string;
+  canvas_x: number;
+  canvas_y: number;
+  canvas_width: number;
+  canvas_height: number;
+  shape: string;
+  seat_count: number;
+  is_active: boolean;
+  canvas_status: TableCanvasStatus;
+  merge: { merge_id: number; anchor_table_id: number; table_ids: number[] } | null;
+};
+
+export type LayoutBanquet = {
+  id: number;
+  section_id: number;
+  name: string;
+  capacity: number;
+  canvas_x: number;
+  canvas_y: number;
+  canvas_width: number;
+  canvas_height: number;
+  status: string;
+  active_booking: {
+    id: number;
+    status: string;
+    start_time: string;
+    end_time: string;
+    customer_name: string;
+  } | null;
+};
+
+export type LayoutSection = {
+  id: number;
+  floor_id: number;
+  name: string;
+  canvas_x: number;
+  canvas_y: number;
+  canvas_width: number;
+  canvas_height: number;
+  color: string | null;
+  sort_order: number;
+  is_active: boolean;
+  tables: LayoutTable[];
+  banquets: LayoutBanquet[];
+};
+
+export type LayoutFloor = {
+  id: number;
+  name: string;
+  sort_order: number;
+  is_active: boolean;
+  saved_zoom?: number | null;
+  saved_pan_x?: number | null;
+  saved_pan_y?: number | null;
+  sections: LayoutSection[];
+};
+
+export type InfrastructureLayoutResponse = {
+  floors: LayoutFloor[];
+  layout_edit: {
+    online: boolean;
+    active_orders_count: number;
+    can_save_layout: boolean;
+  };
+};
+
+const TABLE_FILL: Record<TableCanvasStatus, string> = {
+  available: "#B2DFCF",
+  occupied: "#F4B8B8",
+  billing: "#F9E0A0",
+  merged: "#C8D8F0",
+  locked: "#DCDCDC",
+};
+
+const CHAIR_STROKE: Record<TableCanvasStatus, string> = {
+  available: "#5A9A7A",
+  occupied: "#C05050",
+  billing: "#B07020",
+  merged: "#5A7A9A",
+  locked: "#888888",
+};
+
+export const tableFillForStatus = (s: TableCanvasStatus): string => TABLE_FILL[s] ?? TABLE_FILL.available;
+export const chairColorForStatus = (s: TableCanvasStatus): string => CHAIR_STROKE[s] ?? CHAIR_STROKE.available;

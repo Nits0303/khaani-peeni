@@ -82,6 +82,36 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
         label: "CAN_CONFIGURE_SETTINGS",
         description: "Access and modify all system configuration",
       },
+      {
+        id: "CAN_MANAGE_STAFF_ATTENDANCE",
+        label: "CAN_MANAGE_STAFF_ATTENDANCE",
+        description: "Mark and update staff attendance records",
+      },
+      {
+        id: "CAN_MANAGE_LEAVE_REQUESTS",
+        label: "CAN_MANAGE_LEAVE_REQUESTS",
+        description: "Approve and reject staff leave requests",
+      },
+      {
+        id: "CAN_CREATE_WARNING",
+        label: "CAN_CREATE_WARNING",
+        description: "Issue disciplinary warnings to staff",
+      },
+      {
+        id: "CAN_MANAGE_TABLES",
+        label: "CAN_MANAGE_TABLES",
+        description: "Create, edit, and delete floors, sections, and tables",
+      },
+      {
+        id: "CAN_MANAGE_NOTICES",
+        label: "CAN_MANAGE_NOTICES",
+        description: "Create, edit, and delete restaurant notices",
+      },
+      {
+        id: "CAN_VIEW_AUDIT_LOGS",
+        label: "CAN_VIEW_AUDIT_LOGS",
+        description: "View the Audit and Activity Logs sub-section (read-only)",
+      },
     ],
   },
 ];

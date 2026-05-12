@@ -64,7 +64,11 @@ const extractTzId = (display: string): string => display.split(" (")[0] ?? displ
 
 export const SetupWizard = (): JSX.Element => {
   const navigate = useNavigate();
-  const [step, setStep] = useState(1);
+  const [step, setStep] = useState(0);
+  const [branchName, setBranchName] = useState("");
+  const [branchCode, setBranchCode] = useState("");
+  const step0Valid = branchName.trim().length > 0 && /^[A-Z0-9]{2,6}$/.test(branchCode.trim());
+
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -132,6 +136,10 @@ export const SetupWizard = (): JSX.Element => {
     setSubmitError(null);
     try {
       await apiPost("/api/setup/complete", {
+        step0: {
+          branchName: branchName.trim(),
+          branchCode: branchCode.trim().toUpperCase(),
+        },
         step1: {
           shopName: shopName.trim(),
           outletTypes,
@@ -172,7 +180,7 @@ export const SetupWizard = (): JSX.Element => {
     <div className="min-h-screen bg-bg-page px-4 py-10">
       <div className="mx-auto max-w-3xl rounded-xl border border-bg-modal bg-bg-card p-8 shadow-lg">
         <div className="mb-8 flex items-center justify-center gap-4">
-          {[1, 2, 3].map((s) => (
+          {[0, 1, 2, 3].map((s) => (
             <div key={s} className="flex items-center gap-2">
               <div
                 className={cn(
@@ -188,6 +196,36 @@ export const SetupWizard = (): JSX.Element => {
             </div>
           ))}
         </div>
+
+        {step === 0 && (
+          <div className="space-y-6">
+            <h2 className="text-xl font-semibold text-fg-yellow">Create Your First Branch</h2>
+            <div className="space-y-2">
+              <Label htmlFor="branchName">Branch name</Label>
+              <Input
+                id="branchName"
+                value={branchName}
+                onChange={(e) => setBranchName(e.target.value)}
+                placeholder="e.g. Main Branch, Ahmedabad Outlet"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="branchCode">Branch code</Label>
+              <Input
+                id="branchCode"
+                value={branchCode}
+                onChange={(e) => setBranchCode(e.target.value.toUpperCase().slice(0, 6))}
+                placeholder="e.g. MAIN, AMD"
+              />
+              <p className="text-xs text-fg-muted">
+                The branch code appears in invoice numbers, e.g. AMD-2026-04-09-00001.
+              </p>
+            </div>
+            <Button className="w-full" disabled={!step0Valid} onClick={() => setStep(1)}>
+              Next
+            </Button>
+          </div>
+        )}
 
         {step === 1 && (
           <div className="space-y-6">

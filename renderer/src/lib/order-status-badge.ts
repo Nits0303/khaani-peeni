@@ -14,7 +14,7 @@ export const orderStatusBadge = (status: string): { className: string; label: st
     return { className: "bg-fg-green/20 text-fg-green", label: "BILLED" };
   }
   if (u === "CANCELLED") {
-    return { className: "bg-red-500/25 text-red-300", label: "CANCELLED" };
+    return { className: "bg-fg-red/25 text-fg-red", label: "CANCELLED" };
   }
   return { className: "bg-bg-modal text-fg-muted", label: status.replace(/_/g, " ") };
 };

@@ -28,10 +28,17 @@ interface UIState {
   activeModal: string | null;
   toasts: ToastItem[];
   ingredientUsageModal: IngredientUsageModalState | null;
+  /**
+   * True when the current user has at least one warning on record that they
+   * haven't acknowledged yet (by visiting the Warnings section of their
+   * Profile page). Used to paint a red border around the sidebar profile card.
+   */
+  hasUnseenWarnings: boolean;
 }
 
 interface UIActions {
   setPosMenuSidebarIconsOnly: (value: boolean) => void;
+  setHasUnseenWarnings: (value: boolean) => void;
   addToast: (
     type: ToastType,
     message: string,
@@ -51,8 +58,11 @@ export const useUIStore = create<UIState & UIActions>((set, get) => ({
   activeModal: null,
   toasts: [],
   ingredientUsageModal: null,
+  hasUnseenWarnings: false,
 
   setPosMenuSidebarIconsOnly: (value) => set({ posMenuSidebarIconsOnly: value }),
+
+  setHasUnseenWarnings: (value) => set({ hasUnseenWarnings: value }),
 
   addToast: (type, message, options) => {
     const id =

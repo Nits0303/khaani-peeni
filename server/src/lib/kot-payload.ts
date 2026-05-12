@@ -14,6 +14,7 @@ export const buildKotItemsPayload = (
   quantity: number;
   notes: string | null;
   is_cancelled_line: boolean;
+  is_loyalty_reward: boolean;
   modifiers: { modifier_name_snapshot: string; quantity: number }[];
 }[] => {
   const out: ReturnType<typeof buildKotItemsPayload> = [];
@@ -35,6 +36,7 @@ export const buildKotItemsPayload = (
       quantity: it.quantity,
       notes: it.notes,
       is_cancelled_line: Boolean(it.isCancelled),
+      is_loyalty_reward: it.isLoyaltyReward === 1,
       modifiers: mods.map((m) => ({ modifier_name_snapshot: m.modifierNameSnapshot, quantity: m.quantity })),
     });
   }
@@ -92,7 +94,7 @@ export const buildKotSocketPayload = (
       is_cancellation: isCancellation,
       items: items.map((it) => ({
         order_item_id: it.order_item_id,
-        item_name: it.item_name_snapshot,
+        item_name: it.is_loyalty_reward ? `${it.item_name_snapshot} (Loyalty)` : it.item_name_snapshot,
         variant_name: it.variant_name_snapshot,
         quantity: it.quantity,
         kitchen_note: it.notes,

@@ -45,6 +45,8 @@ type DashboardSummary = {
   table_statuses: {
     table_id: number;
     table_name: string;
+    floor_id: number | null;
+    floor_name: string;
     status: "FREE" | "OCCUPIED" | "BILLING_PENDING";
     occupied_since: string | null;
   }[];
@@ -69,16 +71,40 @@ const actionText = (a: string): string => {
 };
 
 const cardCls = "rounded-xl border border-bg-modal bg-bg-card p-4";
+const CHART_LABEL_COLOR = "var(--chart-label-color)";
+const CHART_GRID_COLOR = "var(--chart-grid-color)";
 const parseServerTimeMs = (raw: string | null | undefined): number | null => {
   if (!raw) {
     return null;
   }
-  const normalized = /z$/i.test(raw) || /[+-]\d{2}:\d{2}$/.test(raw) ? raw : `${raw}Z`;
-  const ms = Date.parse(normalized);
+  const s = raw.trim();
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)) {
+    const ms = Date.parse(s);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  const withT = s.includes("T") ? s : `${s.slice(0, 10)}T${s.slice(11)}`;
+  const ms = Date.parse(`${withT}Z`);
   return Number.isFinite(ms) ? ms : null;
 };
 
+const formatOutletDateTime = (raw: string, timeZone: string): string => {
+  const ms = parseServerTimeMs(raw);
+  if (ms === null) {
+    return raw;
+  }
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      timeZone,
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toLocaleString();
+  }
+};
+
 export const DashboardPage = (): JSX.Element => {
+  const hasAnalyticsAccess = useAuthStore((s) => s.hasPermission("ACCESS_ANALYTICS"));
   const token = useAuthStore((s) => s.token);
   const outlet = useSettingsStore((s) => s.outlet);
   const currencySymbol = outlet.currencySymbol ?? "₹";
@@ -104,13 +130,26 @@ export const DashboardPage = (): JSX.Element => {
   }, [token]);
 
   const loadTrend = useCallback(async (): Promise<void> => {
-    if (!token || !outlet.timezone) {
+    // Skip the call entirely when the role lacks ACCESS_ANALYTICS — otherwise the server returns
+    // 403 and we surface noisy "Failed to load resource" + unhandled-rejection errors in the
+    // console even though the analytics widgets are already hidden in the UI.
+    if (!token || !outlet.timezone || !hasAnalyticsAccess) {
       return;
     }
-    const to = new Date();
-    const from = new Date(Date.now() - 9 * 86400000);
-    const f = from.toISOString().slice(0, 10);
-    const t = to.toISOString().slice(0, 10);
+    // Use the outlet's local calendar — `new Date().toISOString().slice(0,10)` is the
+    // UTC date and was producing yesterday's bucket for users in IST late-night hours.
+    const tz = outlet.timezone;
+    const todayYmd = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+    const [yy, mm, dd] = todayYmd.split("-").map((x) => Number.parseInt(x, 10));
+    const fromDt = new Date(Date.UTC(yy, mm - 1, dd));
+    fromDt.setUTCDate(fromDt.getUTCDate() - 9);
+    const f = fromDt.toISOString().slice(0, 10);
+    const t = todayYmd;
     const data = await apiGet<{ revenue_trend: { label: string; revenue_paise: number }[] }>(
       `/api/analytics/sales?date_from=${f}&date_to=${t}`,
       token
@@ -122,14 +161,28 @@ export const DashboardPage = (): JSX.Element => {
         }))
       : [];
     setSalesTrend(out.slice(-10));
-  }, [token, outlet.timezone]);
+  }, [token, outlet.timezone, hasAnalyticsAccess]);
 
   const loadTop = useCallback(async (): Promise<void> => {
-    if (!token) {
+    if (!token || !outlet.timezone || !hasAnalyticsAccess) {
       return;
     }
+    // Rolling last-30-days window anchored on the outlet's local calendar, so the bucket
+    // matches what the cashier sees on their wall clock (UTC-based `toISOString()` would
+    // shift the window by a day for IST users during late-night hours).
+    const tz = outlet.timezone;
+    const todayYmd = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+    const [yy, mm, dd] = todayYmd.split("-").map((x) => Number.parseInt(x, 10));
+    const fromDt = new Date(Date.UTC(yy, mm - 1, dd));
+    fromDt.setUTCDate(fromDt.getUTCDate() - 29);
+    const dateFrom = fromDt.toISOString().slice(0, 10);
     const data = await apiGet<{ items: { item_name: string; quantity: number; revenue_paise: number }[] }>(
-      `/api/analytics/top-items?all_time=1&by=quantity`,
+      `/api/analytics/top-items?by=quantity&date_from=${dateFrom}&date_to=${todayYmd}`,
       token
     );
     setTopItems(
@@ -139,7 +192,7 @@ export const DashboardPage = (): JSX.Element => {
         total_quantity: x.quantity,
       }))
     );
-  }, [token]);
+  }, [token, outlet.timezone, hasAnalyticsAccess]);
 
   const loadSummary = useCallback(async (): Promise<void> => {
     if (!token) {
@@ -211,6 +264,20 @@ export const DashboardPage = (): JSX.Element => {
     return { cls: "text-fg-red", hint: "Below today's target" };
   }, [outlet.dailySalesTarget, summary]);
 
+  const tableStatusesByFloor = useMemo(() => {
+    const grouped = new Map<string, DashboardSummary["table_statuses"]>();
+    for (const row of summary?.table_statuses ?? []) {
+      const key = row.floor_name?.trim() || "Unassigned";
+      const list = grouped.get(key) ?? [];
+      list.push(row);
+      grouped.set(key, list);
+    }
+    return Array.from(grouped.entries()).map(([floorName, tables]) => ({
+      floorName,
+      tables: [...tables].sort((a, b) => a.table_name.localeCompare(b.table_name)),
+    }));
+  }, [summary?.table_statuses]);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
@@ -278,6 +345,7 @@ export const DashboardPage = (): JSX.Element => {
         </section>
       </div>
 
+      {hasAnalyticsAccess ? (
       <section className={cardCls}>
         <div className="mb-3 flex flex-wrap items-center gap-2">
           {(["today", "yesterday", "this_month", "last_month"] as const).map((p) => (
@@ -296,8 +364,6 @@ export const DashboardPage = (): JSX.Element => {
             <div>
               <p className="text-sm text-fg-muted">Sales</p>
               <p className="text-lg font-semibold text-fg-white">{formatMoney(currencySymbol, summary.total_sales_period)}</p>
-              <p className="text-xs text-fg-muted">Total expenses —</p>
-              <p className="text-xs text-fg-muted">Total purchases —</p>
               <p className="mt-3 text-sm text-fg-muted">Payment summary</p>
               <ul className="mt-1 space-y-1 text-sm">
                 {summary.payment_breakdown.map((b) => (
@@ -306,14 +372,6 @@ export const DashboardPage = (): JSX.Element => {
                     <span className="text-fg-white">{formatMoney(currencySymbol, b.total_amount)}</span>
                   </li>
                 ))}
-                <li className="flex justify-between">
-                  <span className="text-fg-muted">Petty Cash</span>
-                  <span className="text-fg-white">—</span>
-                </li>
-                <li className="flex justify-between">
-                  <span className="text-fg-muted">Today Bookings</span>
-                  <span className="text-fg-white">{summary.today_bookings}</span>
-                </li>
               </ul>
             </div>
             <div className="h-56">
@@ -324,15 +382,20 @@ export const DashboardPage = (): JSX.Element => {
                     total_amount_rupees: b.total_amount / 100,
                   }))}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
-                  <XAxis dataKey="mode_name" stroke="rgba(255,255,255,0.6)" />
-                  <YAxis stroke="rgba(255,255,255,0.6)" tickFormatter={(v) => `${Number(v).toFixed(0)}`} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={CHART_GRID_COLOR} />
+                  <XAxis dataKey="mode_name" stroke={CHART_GRID_COLOR} tick={{ fill: CHART_LABEL_COLOR, fontSize: 11 }} />
+                  <YAxis
+                    stroke={CHART_GRID_COLOR}
+                    tick={{ fill: CHART_LABEL_COLOR, fontSize: 11 }}
+                    tickFormatter={(v) => `${Number(v).toFixed(0)}`}
+                  />
                   <Tooltip
                     contentStyle={{
-                      background: "rgba(48,46,48,0.78)",
-                      border: "1px solid rgba(255,255,255,0.14)",
+                      background: "var(--bg-modal)",
+                      border: "1px solid var(--chart-grid-color)",
                       borderRadius: "8px",
                       padding: "6px 8px",
+                      boxShadow: "0 4px 12px rgba(28,28,30,0.08)",
                     }}
                     itemStyle={{ color: "var(--fg-white)", fontSize: "12px" }}
                     labelStyle={{ color: "var(--fg-muted)", fontSize: "11px", marginBottom: "2px" }}
@@ -343,9 +406,10 @@ export const DashboardPage = (): JSX.Element => {
                     dataKey="total_amount_rupees"
                     fill="var(--accent)"
                     radius={[4, 4, 0, 0]}
+                    fillOpacity={0.8}
                     activeBar={{
                       fill: "var(--accent)",
-                      fillOpacity: 0.92,
+                      fillOpacity: 0.8,
                       stroke: "rgba(255,255,255,0.35)",
                       strokeWidth: 1,
                     }}
@@ -356,7 +420,9 @@ export const DashboardPage = (): JSX.Element => {
           </div>
         ) : null}
       </section>
+      ) : null}
 
+      {hasAnalyticsAccess ? (
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <section
           className={`${cardCls} xl:col-span-2`}
@@ -371,31 +437,44 @@ export const DashboardPage = (): JSX.Element => {
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={salesTrend}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
-                <XAxis dataKey="label" stroke="rgba(255,255,255,0.6)" />
-                <YAxis stroke="rgba(255,255,255,0.6)" tickFormatter={(v) => `${Number(v).toFixed(0)}`} />
+                <CartesianGrid strokeDasharray="3 3" stroke={CHART_GRID_COLOR} />
+                <XAxis
+                  dataKey="label"
+                  stroke={CHART_GRID_COLOR}
+                  tick={{ fill: CHART_LABEL_COLOR, fontSize: 11 }}
+                  tickFormatter={(v: string) =>
+                    typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v.slice(2) : v
+                  }
+                />
+                <YAxis
+                  stroke={CHART_GRID_COLOR}
+                  tick={{ fill: CHART_LABEL_COLOR, fontSize: 11 }}
+                  tickFormatter={(v) => `${Number(v).toFixed(0)}`}
+                />
                 <Tooltip
+                  cursor={{ fill: "rgba(55,65,81,0.06)" }}
                   contentStyle={{
-                    background: "rgba(48,46,48,0.78)",
-                    border: "1px solid rgba(255,255,255,0.14)",
+                    background: "var(--bg-modal)",
+                    border: "1px solid var(--chart-grid-color)",
                     borderRadius: "8px",
                     padding: "6px 8px",
+                    boxShadow: "0 4px 12px rgba(28,28,30,0.08)",
                   }}
                   itemStyle={{ color: "var(--fg-white)", fontSize: "12px" }}
                   labelStyle={{ color: "var(--fg-muted)", fontSize: "11px", marginBottom: "2px" }}
                   formatter={(v) => [formatMoney(currencySymbol, Math.round(Number(v) * 100)), "Amount"]}
                 />
-                <Bar dataKey="value" fill="var(--accent)" activeBar={false} radius={[4, 4, 0, 0]} />
+                <Bar dataKey="value" fill="var(--accent)" activeBar={false} radius={[4, 4, 0, 0]} isAnimationActive={false} fillOpacity={0.8} />
               </BarChart>
             </ResponsiveContainer>
           </div>
           <p className="mt-2 text-xs text-fg-muted">Based on completed orders only</p>
         </section>
         <section className={cardCls}>
-          <h2 className="text-lg font-semibold text-fg-yellow">Top Selling Products (Till Date)</h2>
+          <h2 className="text-lg font-semibold text-fg-yellow">Top Selling Products (Last 30 Days)</h2>
           <div className="mt-3 space-y-2">
             {topItems.length === 0 ? (
-              <p className="text-sm text-fg-muted">No sales recorded till date.</p>
+              <p className="text-sm text-fg-muted">No sales recorded in the last 30 days.</p>
             ) : (
               topItems.map((it, idx) => (
                 <div key={`${it.item_name}-${it.variant_name}-${idx}`} className="flex items-center justify-between rounded border border-bg-modal px-2 py-1.5">
@@ -412,6 +491,7 @@ export const DashboardPage = (): JSX.Element => {
           </div>
         </section>
       </div>
+      ) : null}
 
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
         <section
@@ -434,7 +514,12 @@ export const DashboardPage = (): JSX.Element => {
                 <div>
                   <p className="text-sm text-fg-white">{actionText(a.action)}</p>
                   <p className="text-xs text-accent">{a.user_name}</p>
-                  <p className="text-xs text-fg-muted">{formatRelativeTime(new Date(a.created_at).getTime())}</p>
+                  <p className="text-xs text-fg-muted">
+                    {formatRelativeTime(parseServerTimeMs(a.created_at) ?? Date.now())}
+                    <span className="mt-0.5 block text-[10px] text-fg-muted/80">
+                      {formatOutletDateTime(a.created_at, outlet.timezone ?? "UTC")}
+                    </span>
+                  </p>
                 </div>
               </div>
             ))}
@@ -452,28 +537,35 @@ export const DashboardPage = (): JSX.Element => {
             </span>
           </div>
           {outlet.businessType === "DINE_IN" ? (
-            <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
-              {(summary?.table_statuses ?? []).map((t) => (
-                <button
-                  key={t.table_id}
-                  type="button"
-                  onClick={() => navigate(`/orders?table_id=${t.table_id}`)}
-                  className={`rounded border p-2 text-left ${
-                    t.status === "FREE"
-                      ? "border-fg-green/60"
-                      : t.status === "BILLING_PENDING"
-                        ? "border-fg-yellow/60"
-                        : "border-fg-red/60"
-                  }`}
-                >
-                  <p className="text-sm font-medium text-fg-white">{t.table_name}</p>
-                  <p className="text-xs text-fg-muted">{t.status.replace(/_/g, " ")}</p>
-                  {t.occupied_since ? (
-                    <p className="text-xs text-fg-muted">
-                      Since {formatRelativeTime(parseServerTimeMs(t.occupied_since) ?? Date.now())}
-                    </p>
-                  ) : null}
-                </button>
+            <div className="space-y-3">
+              {tableStatusesByFloor.map((floor) => (
+                <div key={floor.floorName}>
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-fg-muted">{floor.floorName}</p>
+                  <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
+                    {floor.tables.map((t) => (
+                      <button
+                        key={t.table_id}
+                        type="button"
+                        onClick={() => navigate(`/orders?table_id=${t.table_id}`)}
+                        className={`rounded border p-2 text-left ${
+                          t.status === "FREE"
+                            ? "border-fg-green/60"
+                            : t.status === "BILLING_PENDING"
+                              ? "border-fg-yellow/60"
+                              : "border-fg-red/60"
+                        }`}
+                      >
+                        <p className="text-sm font-medium text-fg-white">{t.table_name}</p>
+                        <p className="text-xs text-fg-muted">{t.status.replace(/_/g, " ")}</p>
+                        {t.occupied_since ? (
+                          <p className="text-xs text-fg-muted">
+                            Since {formatRelativeTime(parseServerTimeMs(t.occupied_since) ?? Date.now())}
+                          </p>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
           ) : (

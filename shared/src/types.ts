@@ -14,6 +14,10 @@ export interface UserProfile {
   username: string;
   roleName: string;
   roleId: number;
+  branchId?: string | null;
+  branchCode?: string | null;
+  branchName?: string | null;
+  isSuperAdmin?: boolean;
 }
 
 export interface AppNotification {

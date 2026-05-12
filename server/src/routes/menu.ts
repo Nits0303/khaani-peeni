@@ -18,16 +18,29 @@ const getUserId = (req: { auth?: { sub?: string } }): number | null => {
   return Number.isFinite(raw) ? raw : null;
 };
 
-const categoryNameTaken = (db: ReturnType<typeof getDb>, name: string, excludeId?: number): boolean => {
+const requireBranchId = (req: { branch?: { id?: string } | null }, res: Parameters<typeof sendError>[0]): string | null => {
+  const branchId = req.branch?.id;
+  if (!branchId) {
+    sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
+    return null;
+  }
+  return branchId;
+};
+
+const categoryNameTaken = (db: ReturnType<typeof getDb>, branchId: string, name: string, excludeId?: number): boolean => {
   const n = name.trim().toLowerCase();
-  const rows = db.select({ id: categories.id, name: categories.name }).from(categories).all();
+  const rows = db
+    .select({ id: categories.id, name: categories.name })
+    .from(categories)
+    .where(eq(categories.branchId, branchId))
+    .all();
   return rows.some((r) => r.name.trim().toLowerCase() === n && (excludeId === undefined || r.id !== excludeId));
 };
 
-const countItemsInCategory = (db: ReturnType<typeof getDb>, categoryId: number, activeOnly: boolean): number => {
+const countItemsInCategory = (db: ReturnType<typeof getDb>, branchId: string, categoryId: number, activeOnly: boolean): number => {
   const cond = activeOnly
-    ? and(eq(items.categoryId, categoryId), eq(items.isActive, 1))
-    : eq(items.categoryId, categoryId);
+    ? and(eq(items.branchId, branchId), eq(items.categoryId, categoryId), eq(items.isActive, 1))
+    : and(eq(items.branchId, branchId), eq(items.categoryId, categoryId));
   const row = db
     .select({ c: sql<number>`count(*)` })
     .from(items)
@@ -79,14 +92,14 @@ const computeIncomplete = (
   return { incomplete: false, incompleteReason: null };
 };
 
-const mapCategoryRow = (db: ReturnType<typeof getDb>, row: typeof categories.$inferSelect) => ({
+const mapCategoryRow = (db: ReturnType<typeof getDb>, branchId: string, row: typeof categories.$inferSelect) => ({
   id: row.id,
   name: row.name,
   sortOrder: row.sortOrder,
   isActive: Boolean(row.isActive),
-  itemCount: countItemsInCategory(db, row.id, true),
+  itemCount: countItemsInCategory(db, branchId, row.id, true),
   /** All items (active + inactive); used for empty-category delete rule. */
-  totalItemCount: countItemsInCategory(db, row.id, false),
+  totalItemCount: countItemsInCategory(db, branchId, row.id, false),
 });
 
 const mapVariantRow = (v: typeof variants.$inferSelect) => ({
@@ -113,15 +126,28 @@ router.get("/categories", (req, res) => {
   if (!checkPermission(req, res, "ACCESS_MENU")) {
     return;
   }
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
   const db = getDb();
-  const rows = db.select().from(categories).orderBy(asc(categories.sortOrder), asc(categories.id)).all();
+  const rows = db
+    .select()
+    .from(categories)
+    .where(eq(categories.branchId, branchId))
+    .orderBy(asc(categories.sortOrder), asc(categories.id))
+    .all();
   sendSuccess(
     res,
-    rows.map((r) => mapCategoryRow(db, r))
+    rows.map((r) => mapCategoryRow(db, branchId, r))
   );
 });
 
 router.put("/categories/reorder", (req, res) => {
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
   if (!checkPermission(req, res, "ACCESS_MENU")) {
     return;
   }
@@ -133,7 +159,7 @@ router.put("/categories/reorder", (req, res) => {
   }
   const ids = idsRaw.map((x) => Number(x)).filter((n) => Number.isInteger(n));
   const db = getDb();
-  const allCats = db.select({ id: categories.id }).from(categories).all();
+  const allCats = db.select({ id: categories.id }).from(categories).where(eq(categories.branchId, branchId)).all();
   const allIds = new Set(allCats.map((c) => c.id));
   if (ids.length !== allIds.size || !ids.every((id) => allIds.has(id))) {
     sendError(res, 400, "INVALID_ORDER", "ids must be a permutation of all category ids.");
@@ -142,12 +168,17 @@ router.put("/categories/reorder", (req, res) => {
   const oldOrder = db
     .select({ id: categories.id, sortOrder: categories.sortOrder })
     .from(categories)
+    .where(eq(categories.branchId, branchId))
     .orderBy(asc(categories.sortOrder))
     .all();
   const sqlite = getSqlite();
   sqlite.transaction(() => {
     ids.forEach((id, index) => {
-      db.update(categories).set({ sortOrder: index, updatedAt: sql`(datetime('now'))` }).where(eq(categories.id, id)).run();
+      db
+        .update(categories)
+        .set({ sortOrder: index, updatedAt: sql`(datetime('now'))` })
+        .where(and(eq(categories.id, id), eq(categories.branchId, branchId)))
+        .run();
     });
   })();
   const userId = getUserId(req);
@@ -162,15 +193,24 @@ router.put("/categories/reorder", (req, res) => {
   for (const id of ids) {
     emitMenuChanged("category", id, "UPDATED");
   }
-  const rows = db.select().from(categories).orderBy(asc(categories.sortOrder), asc(categories.id)).all();
+  const rows = db
+    .select()
+    .from(categories)
+    .where(eq(categories.branchId, branchId))
+    .orderBy(asc(categories.sortOrder), asc(categories.id))
+    .all();
   sendSuccess(
     res,
-    rows.map((r) => mapCategoryRow(db, r))
+    rows.map((r) => mapCategoryRow(db, branchId, r))
   );
 });
 
 router.post("/categories", (req, res) => {
   if (!checkPermission(req, res, "ACCESS_MENU")) {
+    return;
+  }
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
     return;
   }
   const nameRaw = typeof req.body?.name === "string" ? toDisplayName(req.body.name) : "";
@@ -179,15 +219,19 @@ router.post("/categories", (req, res) => {
     return;
   }
   const db = getDb();
-  if (categoryNameTaken(db, nameRaw)) {
+  if (categoryNameTaken(db, branchId, nameRaw)) {
     sendError(res, 400, "DUPLICATE_NAME", "A category with this name already exists.");
     return;
   }
-  const maxRow = db.select({ m: sql<number | null>`max(${categories.sortOrder})` }).from(categories).get();
+  const maxRow = db
+    .select({ m: sql<number | null>`max(${categories.sortOrder})` })
+    .from(categories)
+    .where(eq(categories.branchId, branchId))
+    .get();
   const nextSort = Number(maxRow?.m ?? -1) + 1;
   const ins = db
     .insert(categories)
-    .values({ name: nameRaw, sortOrder: nextSort, isActive: 1 })
+    .values({ branchId, name: nameRaw, sortOrder: nextSort, isActive: 1 })
     .run();
   const id = Number(ins.lastInsertRowid);
   const created = db.select().from(categories).where(eq(categories.id, id)).get();
@@ -204,10 +248,14 @@ router.post("/categories", (req, res) => {
     newValue: { name: created.name, sortOrder: created.sortOrder, isActive: Boolean(created.isActive) },
   });
   emitMenuChanged("category", id, "CREATED");
-  sendSuccess(res, mapCategoryRow(db, created));
+  sendSuccess(res, mapCategoryRow(db, branchId, created));
 });
 
 router.put("/categories/:id", (req, res) => {
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
   if (!checkPermission(req, res, "ACCESS_MENU")) {
     return;
   }
@@ -218,7 +266,7 @@ router.put("/categories/:id", (req, res) => {
   }
   const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
   const db = getDb();
-  const current = db.select().from(categories).where(eq(categories.id, id)).get();
+  const current = db.select().from(categories).where(and(eq(categories.id, id), eq(categories.branchId, branchId))).get();
   if (!current) {
     sendError(res, 404, "NOT_FOUND", "Category not found.");
     return;
@@ -231,7 +279,7 @@ router.put("/categories/:id", (req, res) => {
       sendError(res, 400, "INVALID_NAME", "Category name cannot be empty.");
       return;
     }
-    if (categoryNameTaken(db, nameIn, id)) {
+    if (categoryNameTaken(db, branchId, nameIn, id)) {
       sendError(res, 400, "DUPLICATE_NAME", "A category with this name already exists.");
       return;
     }
@@ -257,9 +305,9 @@ router.put("/categories/:id", (req, res) => {
   db
     .update(categories)
     .set({ ...updates, updatedAt: sql`(datetime('now'))` })
-    .where(eq(categories.id, id))
+    .where(and(eq(categories.id, id), eq(categories.branchId, branchId)))
     .run();
-  const updated = db.select().from(categories).where(eq(categories.id, id)).get();
+  const updated = db.select().from(categories).where(and(eq(categories.id, id), eq(categories.branchId, branchId))).get();
   if (!updated) {
     sendError(res, 500, "UPDATE_FAILED", "Could not update category.");
     return;
@@ -292,10 +340,14 @@ router.put("/categories/:id", (req, res) => {
   if (nameIn !== undefined && nameIn !== current.name) {
     emitMenuChanged("category", id, "UPDATED");
   }
-  sendSuccess(res, mapCategoryRow(db, updated));
+  sendSuccess(res, mapCategoryRow(db, branchId, updated));
 });
 
 router.delete("/categories/:id", (req, res) => {
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
   if (!checkPermission(req, res, "ACCESS_MENU")) {
     return;
   }
@@ -305,17 +357,17 @@ router.delete("/categories/:id", (req, res) => {
     return;
   }
   const db = getDb();
-  const current = db.select().from(categories).where(eq(categories.id, id)).get();
+  const current = db.select().from(categories).where(and(eq(categories.id, id), eq(categories.branchId, branchId))).get();
   if (!current) {
     sendError(res, 404, "NOT_FOUND", "Category not found.");
     return;
   }
-  const totalItems = countItemsInCategory(db, id, false);
+  const totalItems = countItemsInCategory(db, branchId, id, false);
   if (totalItems > 0) {
     sendError(res, 409, "CATEGORY_NOT_EMPTY", "Cannot delete a category that still has items.");
     return;
   }
-  db.delete(categories).where(eq(categories.id, id)).run();
+  db.delete(categories).where(and(eq(categories.id, id), eq(categories.branchId, branchId))).run();
   insertAuditLog({
     userId: getUserId(req),
     action: "CATEGORY_DELETED",
@@ -465,6 +517,10 @@ router.put("/items/bulk-price", (req, res) => {
 });
 
 router.get("/items", (req, res) => {
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
   if (!checkPermission(req, res, "ACCESS_MENU")) {
     return;
   }
@@ -477,7 +533,7 @@ router.get("/items", (req, res) => {
   const activeOnly =
     req.query.active_only === "true" || req.query.active_only === "1";
   const db = getDb();
-  const cat = db.select().from(categories).where(eq(categories.id, categoryId)).get();
+  const cat = db.select().from(categories).where(and(eq(categories.id, categoryId), eq(categories.branchId, branchId))).get();
   if (!cat) {
     sendError(res, 404, "NOT_FOUND", "Category not found.");
     return;
@@ -485,13 +541,23 @@ router.get("/items", (req, res) => {
   const itemRows = db
     .select()
     .from(items)
-    .where(eq(items.categoryId, categoryId))
+    .where(and(eq(items.categoryId, categoryId), eq(items.branchId, branchId)))
     .orderBy(asc(items.sortOrder), asc(items.id))
     .all();
   const filtered = activeOnly ? itemRows.filter((i) => i.isActive === 1) : itemRows;
   const payload = filtered.map((itemRow) => {
-    const vRows = db.select().from(variants).where(eq(variants.itemId, itemRow.id)).orderBy(asc(variants.sortOrder), asc(variants.id)).all();
-    const mRows = db.select().from(modifiers).where(eq(modifiers.itemId, itemRow.id)).orderBy(asc(modifiers.id)).all();
+    const vRows = db
+      .select()
+      .from(variants)
+      .where(and(eq(variants.itemId, itemRow.id), eq(variants.branchId, branchId)))
+      .orderBy(asc(variants.sortOrder), asc(variants.id))
+      .all();
+    const mRows = db
+      .select()
+      .from(modifiers)
+      .where(and(eq(modifiers.itemId, itemRow.id), eq(modifiers.branchId, branchId)))
+      .orderBy(asc(modifiers.id))
+      .all();
     const { incomplete, incompleteReason } = computeIncomplete(vRows);
     return {
       id: itemRow.id,
@@ -511,6 +577,10 @@ router.get("/items", (req, res) => {
 });
 
 router.post("/items", (req, res) => {
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
   if (!checkPermission(req, res, "ACCESS_MENU")) {
     return;
   }
@@ -538,7 +608,7 @@ router.post("/items", (req, res) => {
     return;
   }
   const db = getDb();
-  const cat = db.select().from(categories).where(eq(categories.id, categoryId)).get();
+  const cat = db.select().from(categories).where(and(eq(categories.id, categoryId), eq(categories.branchId, branchId))).get();
   if (!cat) {
     sendError(res, 404, "NOT_FOUND", "Category not found.");
     return;
@@ -547,7 +617,7 @@ router.post("/items", (req, res) => {
     db
       .select({ m: sql<number | null>`max(${items.sortOrder})` })
       .from(items)
-      .where(eq(items.categoryId, categoryId))
+      .where(and(eq(items.categoryId, categoryId), eq(items.branchId, branchId)))
       .get()?.m ?? -1;
 
   const userId = getUserId(req);
@@ -560,6 +630,7 @@ router.post("/items", (req, res) => {
       const insItem = db
         .insert(items)
         .values({
+          branchId,
           categoryId,
           name: nameRaw,
           isTaxable: 1,
@@ -572,6 +643,7 @@ router.post("/items", (req, res) => {
       const insVar = db
         .insert(variants)
         .values({
+          branchId,
           itemId,
           name: defaultVariantNameRaw,
           price: pricePaise,
@@ -621,8 +693,18 @@ router.post("/items", (req, res) => {
   emitMenuChanged("variant", variantId!, "CREATED");
   emitMenuChanged("item", itemId!, "CREATED");
 
-  const vRows = db.select().from(variants).where(eq(variants.itemId, itemId!)).orderBy(asc(variants.sortOrder)).all();
-  const mRows = db.select().from(modifiers).where(eq(modifiers.itemId, itemId!)).orderBy(asc(modifiers.id)).all();
+  const vRows = db
+    .select()
+    .from(variants)
+    .where(and(eq(variants.itemId, itemId!), eq(variants.branchId, branchId)))
+    .orderBy(asc(variants.sortOrder))
+    .all();
+  const mRows = db
+    .select()
+    .from(modifiers)
+    .where(and(eq(modifiers.itemId, itemId!), eq(modifiers.branchId, branchId)))
+    .orderBy(asc(modifiers.id))
+    .all();
   const { incomplete, incompleteReason } = computeIncomplete(vRows);
   sendSuccess(res, {
     id: created.id,
@@ -807,6 +889,10 @@ router.post("/items/:id/variants", (req, res) => {
   if (!checkPermission(req, res, "ACCESS_MENU")) {
     return;
   }
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
   const itemId = Number.parseInt(req.params.id, 10);
   if (!Number.isInteger(itemId)) {
     sendError(res, 400, "INVALID_ID", "Invalid item id.");
@@ -826,7 +912,11 @@ router.post("/items/:id/variants", (req, res) => {
     return;
   }
   const db = getDb();
-  const itemRow = db.select().from(items).where(eq(items.id, itemId)).get();
+  const itemRow = db
+    .select()
+    .from(items)
+    .where(and(eq(items.id, itemId), eq(items.branchId, branchId)))
+    .get();
   if (!itemRow) {
     sendError(res, 404, "NOT_FOUND", "Item not found.");
     return;
@@ -851,6 +941,7 @@ router.post("/items/:id/variants", (req, res) => {
     const ins = db
       .insert(variants)
       .values({
+        branchId,
         itemId,
         name: nameRaw,
         price,
@@ -1051,6 +1142,10 @@ router.post("/items/:id/modifiers", (req, res) => {
   if (!checkPermission(req, res, "ACCESS_MENU")) {
     return;
   }
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
   const itemId = Number.parseInt(req.params.id, 10);
   if (!Number.isInteger(itemId)) {
     sendError(res, 400, "INVALID_ID", "Invalid item id.");
@@ -1074,12 +1169,16 @@ router.post("/items/:id/modifiers", (req, res) => {
     return;
   }
   const db = getDb();
-  const itemRow = db.select().from(items).where(eq(items.id, itemId)).get();
+  const itemRow = db
+    .select()
+    .from(items)
+    .where(and(eq(items.id, itemId), eq(items.branchId, branchId)))
+    .get();
   if (!itemRow) {
     sendError(res, 404, "NOT_FOUND", "Item not found.");
     return;
   }
-  const ins = db.insert(modifiers).values({ itemId, name: nameRaw, price, isActive: 1 }).run();
+  const ins = db.insert(modifiers).values({ branchId, itemId, name: nameRaw, price, isActive: 1 }).run();
   const newId = Number(ins.lastInsertRowid);
   const created = db.select().from(modifiers).where(eq(modifiers.id, newId)).get();
   if (!created) {

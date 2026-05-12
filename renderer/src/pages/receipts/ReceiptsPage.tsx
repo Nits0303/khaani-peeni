@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Banknote,
   ChevronLeft,
   ChevronRight,
+  Download,
   Filter,
   Printer,
   Ban,
@@ -13,6 +14,7 @@ import {
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Label } from "@renderer/components/ui/label";
+import { DatePicker } from "@renderer/components/ui/date-picker";
 import { ConfirmationModal } from "@renderer/components/modals/ConfirmationModal";
 import {
   Tooltip,
@@ -24,6 +26,7 @@ import { ApiError, apiGet, apiPost } from "@renderer/lib/api";
 import { lineTotalFromParts } from "@shared/billing-calc";
 import { formatMoney } from "@renderer/lib/format-money";
 import { buildThermalInvoiceDocumentHtml, type InvoicePrintPayload } from "@renderer/lib/invoice-print-html";
+import { downloadReceiptPdf } from "@renderer/lib/receipt-pdf-download";
 import { ensureRealtimeConnected, subscribeRealtimeEvent } from "@renderer/lib/realtime";
 import { useAuthStore } from "@renderer/stores/auth-store";
 import { useSettingsStore } from "@renderer/stores/settings-store";
@@ -82,15 +85,15 @@ const addDaysYmd = (ymd: string, deltaDays: number, tz: string): string => {
 
 const orderTypeBadge = (t: string): string => {
   if (t === "DINE_IN") {
-    return "bg-fg-green/20 text-fg-green";
+    return "text-fg-green";
   }
   if (t === "TAKEAWAY") {
-    return "bg-blue-500/20 text-blue-300";
+    return "text-fg-blue";
   }
   if (t === "DELIVERY") {
-    return "bg-fg-yellow/20 text-fg-yellow";
+    return "text-fg-yellow";
   }
-  return "bg-bg-modal text-fg-muted";
+  return "text-fg-muted";
 };
 
 const tableOrRef = (row: ReceiptRow): string => {
@@ -123,6 +126,8 @@ export const ReceiptsPage = (): JSX.Element => {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounced(search, 300);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterPanelRef = useRef<HTMLDivElement | null>(null);
+  const filterToggleRef = useRef<HTMLButtonElement | null>(null);
   const [preset, setPreset] = useState<DatePreset>("today");
   const [dateFrom, setDateFrom] = useState(() => localYmd(new Date(), timezone));
   const [dateTo, setDateTo] = useState(() => localYmd(new Date(), timezone));
@@ -152,6 +157,29 @@ export const ReceiptsPage = (): JSX.Element => {
   const [voidOpen, setVoidOpen] = useState(false);
   const [voidReason, setVoidReason] = useState("");
   const [printBusy, setPrintBusy] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
+
+  const onDownloadPdf = useCallback(
+    async (receiptId: number, label?: "VOID" | "REVISED" | "ORIGINAL" | null, version?: number | null) => {
+      if (pdfBusy) {
+        return;
+      }
+      setPdfBusy(true);
+      try {
+        const result = await downloadReceiptPdf(token, receiptId, { label: label ?? null, version: version ?? null });
+        if (!result.success && result.filePath !== undefined) {
+          showError("Could not save PDF file.");
+        } else if (result.success) {
+          showSuccess(`Saved: ${result.filePath?.split(/[\\/]/).pop() ?? "Receipt.pdf"}`);
+        }
+      } catch (e) {
+        showError(e instanceof ApiError ? e.message : "PDF download failed.");
+      } finally {
+        setPdfBusy(false);
+      }
+    },
+    [token, pdfBusy, showError, showSuccess]
+  );
 
   const applyPreset = useCallback(
     (p: DatePreset): void => {
@@ -300,6 +328,29 @@ export const ReceiptsPage = (): JSX.Element => {
       off2();
     };
   }, [fetchList, loadDetail, detailId]);
+
+  // Close the expanded filter panel when the user clicks anywhere outside the
+  // panel or the toggle button — replaces the explicit "Close" affordance.
+  useEffect(() => {
+    if (!filtersOpen) {
+      return;
+    }
+    const handler = (event: MouseEvent): void => {
+      const target = event.target as Node | null;
+      if (!target) {
+        return;
+      }
+      if (filterPanelRef.current?.contains(target)) {
+        return;
+      }
+      if (filterToggleRef.current?.contains(target)) {
+        return;
+      }
+      setFiltersOpen(false);
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [filtersOpen]);
 
   const openPrint = useCallback(async (payload: InvoicePrintPayload): Promise<void> => {
     const html = buildThermalInvoiceDocumentHtml(payload);
@@ -505,24 +556,32 @@ export const ReceiptsPage = (): JSX.Element => {
   return (
     <TooltipProvider>
       <div className="flex min-h-0 flex-1 flex-col gap-3 p-4 md:p-6">
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-bg-modal bg-bg-card px-3 py-3">
-          <div className="relative min-w-[200px] flex-1 max-w-xl">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
-            <Input
-              placeholder="Search by receipt ID, customer name, table, or order ID"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
-              className="bg-bg-page pl-9"
-            />
+        <div className="space-y-3 rounded-xl border border-bg-modal bg-bg-card px-3 py-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative min-w-[260px] flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
+              <Input
+                placeholder="Search by receipt ID, customer name, table, or order ID"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+                className="bg-bg-page pl-9"
+              />
+            </div>
+            <Button
+              ref={filterToggleRef}
+              type="button"
+              variant="secondary"
+              className="gap-2"
+              onClick={() => setFiltersOpen((o) => !o)}
+            >
+              <Filter className="h-4 w-4" />
+              Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+            </Button>
           </div>
-          <Button type="button" variant="secondary" className="gap-2" onClick={() => setFiltersOpen((o) => !o)}>
-            <Filter className="h-4 w-4" />
-            Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
-          </Button>
-          <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-3">
             {(["today", "last7", "month", "prevMonth"] as const).map((p) => (
               <Button
                 key={p}
@@ -554,31 +613,33 @@ export const ReceiptsPage = (): JSX.Element => {
               Custom
             </Button>
             {preset === "custom" ? (
-              <div className="flex items-center gap-2">
-                <Input
-                  type="date"
+              <div className="flex flex-wrap items-center gap-2">
+                <DatePicker
                   value={dateFrom}
-                  onChange={(e) => {
-                    setDateFrom(e.target.value);
+                  max={dateTo || undefined}
+                  onChange={(next) => {
+                    setDateFrom(next);
                     setPage(1);
                   }}
-                  className="w-40 bg-bg-page"
+                  width={170}
+                  placeholder="From"
                 />
                 <span className="text-fg-muted">to</span>
-                <Input
-                  type="date"
+                <DatePicker
                   value={dateTo}
-                  onChange={(e) => {
-                    setDateTo(e.target.value);
+                  min={dateFrom || undefined}
+                  onChange={(next) => {
+                    setDateTo(next);
                     setPage(1);
                   }}
-                  className="w-40 bg-bg-page"
+                  width={170}
+                  placeholder="To"
                 />
               </div>
             ) : null}
             <Tooltip>
               <TooltipTrigger asChild>
-                <span>
+                <span className="ml-auto">
                   <Button type="button" size="sm" variant="secondary" disabled className="cursor-not-allowed opacity-50">
                     Export
                   </Button>
@@ -590,14 +651,9 @@ export const ReceiptsPage = (): JSX.Element => {
         </div>
 
         {filtersOpen ? (
-          <div className="rounded-xl border border-bg-modal bg-bg-card p-4">
-            <div className="mb-3 flex justify-end">
-              <Button type="button" variant="ghost" size="sm" onClick={() => setFiltersOpen(false)}>
-                Close
-              </Button>
-            </div>
-            <div className="flex flex-wrap gap-8">
-              <div>
+          <div ref={filterPanelRef} className="rounded-xl border border-bg-modal bg-bg-card p-4">
+            <div className="flex flex-wrap gap-6">
+              <div className="min-w-[160px] flex-1">
                 <p className="mb-2 text-xs font-semibold uppercase text-fg-muted">Order type</p>
                 <div className="flex flex-col gap-2">
                   {(["ALL", "DINE_IN", "TAKEAWAY", "DELIVERY"] as const).map((v) => (
@@ -617,7 +673,7 @@ export const ReceiptsPage = (): JSX.Element => {
                   ))}
                 </div>
               </div>
-              <div>
+              <div className="min-w-[160px] flex-1">
                 <p className="mb-2 text-xs font-semibold uppercase text-fg-muted">Payment status</p>
                 <div className="flex flex-col gap-2">
                   {(["ALL", "PAID", "NOT_PAID"] as const).map((v) => (
@@ -637,7 +693,7 @@ export const ReceiptsPage = (): JSX.Element => {
                   ))}
                 </div>
               </div>
-              <div>
+              <div className="min-w-[160px] flex-1">
                 <p className="mb-2 text-xs font-semibold uppercase text-fg-muted">Receipt status</p>
                 <div className="flex flex-col gap-2">
                   {(["ALL", "LOCKED", "VOID"] as const).map((v) => (
@@ -657,10 +713,11 @@ export const ReceiptsPage = (): JSX.Element => {
                   ))}
                 </div>
               </div>
-              <div className="flex items-end">
+              <div className="flex min-w-[160px] flex-1 items-end">
                 <Button
                   type="button"
                   variant="secondary"
+                  className="w-full"
                   onClick={() => {
                     clearFilters();
                   }}
@@ -677,15 +734,15 @@ export const ReceiptsPage = (): JSX.Element => {
           </div>
         ) : null}
 
-        <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-bg-modal bg-bg-card">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-bg-modal bg-bg-card">
           {loading ? (
-            <div className="space-y-2 p-4">
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
               {Array.from({ length: 8 }).map((_, i) => (
                 <div key={i} className="h-10 animate-pulse rounded bg-bg-modal/60" />
               ))}
             </div>
           ) : rows.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-4 py-20 text-center">
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 py-20 text-center">
               <Receipt className="h-14 w-14 text-fg-muted" aria-hidden />
               <p className="text-fg-muted">No receipts found for the selected filters.</p>
               {hasNonDefaultFilters || activeFilterCount > 0 ? (
@@ -695,9 +752,9 @@ export const ReceiptsPage = (): JSX.Element => {
               ) : null}
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="min-h-0 flex-1 overflow-auto">
               <table className="w-full min-w-[960px] text-left text-sm">
-                <thead className="border-b border-bg-modal text-xs uppercase text-fg-muted">
+                <thead className="sticky top-0 z-10 border-b border-bg-modal bg-bg-card text-xs uppercase text-fg-muted">
                   <tr>
                     <th className="px-3 py-2">Receipt</th>
                     <th className="px-3 py-2">Date &amp; time</th>
@@ -791,6 +848,25 @@ export const ReceiptsPage = (): JSX.Element => {
                                   <Printer className="h-4 w-4" />
                                 </Button>
                               ) : null}
+                              {canPrint ? (
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="ghost"
+                                  className="text-fg-muted hover:text-fg-white"
+                                  aria-label="Download PDF"
+                                  disabled={pdfBusy}
+                                  onClick={() =>
+                                    void onDownloadPdf(
+                                      row.id,
+                                      row.status === "VOID" ? "VOID" : null,
+                                      null
+                                    )
+                                  }
+                                >
+                                  <Download className="h-4 w-4" />
+                                </Button>
+                              ) : null}
                               {canRefund && row.status === "LOCKED" && refunded < row.total_amount ? (
                                 <Button
                                   type="button"
@@ -816,7 +892,7 @@ export const ReceiptsPage = (): JSX.Element => {
         </div>
 
         {!loading && rows.length > 0 ? (
-          <div className="flex items-center justify-center gap-4 py-2">
+          <div className="flex shrink-0 items-center justify-center gap-4 py-2">
             <Button type="button" variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
               <ChevronLeft className="h-4 w-4" />
               Previous
@@ -838,9 +914,18 @@ export const ReceiptsPage = (): JSX.Element => {
         ) : null}
 
         {detailId != null ? (
-          <div className="fixed inset-0 z-[85] flex justify-end bg-black/50">
-            <div className="flex h-full w-full max-w-xl flex-col border-l border-bg-modal bg-bg-page shadow-xl">
-              <div className="flex items-center justify-between border-b border-bg-modal px-4 py-3">
+          <>
+            <div
+              className="fixed inset-0 z-[85] bg-black/50"
+              onClick={() => setDetailId(null)}
+              aria-hidden
+            />
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="fixed inset-y-0 right-0 z-[86] flex max-h-screen w-full max-w-xl flex-col overflow-hidden border-l border-bg-modal bg-bg-page shadow-xl"
+            >
+              <div className="flex shrink-0 items-center justify-between border-b border-bg-modal px-4 py-3">
                 <Button type="button" variant="ghost" size="sm" onClick={() => setDetailId(null)}>
                   Back
                 </Button>
@@ -859,6 +944,24 @@ export const ReceiptsPage = (): JSX.Element => {
                       }
                     >
                       Print
+                    </Button>
+                  ) : null}
+                  {receiptRaw && canPrint ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={pdfBusy}
+                      onClick={() =>
+                        void onDownloadPdf(
+                          receiptRaw.id as number,
+                          viewVersion ? "ORIGINAL" : receiptRaw.status === "VOID" ? "VOID" : null,
+                          viewVersion ? viewVersion.num : null
+                        )
+                      }
+                    >
+                      <Download className="mr-1 h-4 w-4" />
+                      {pdfBusy ? "Saving…" : "Download PDF"}
                     </Button>
                   ) : null}
                   {receiptRaw && receiptRaw.status === "LOCKED" && canRefund && detailRefundRemaining > 0 ? (
@@ -1191,7 +1294,7 @@ export const ReceiptsPage = (): JSX.Element => {
                 )}
               </div>
             </div>
-          </div>
+          </>
         ) : null}
 
         <ConfirmationModal

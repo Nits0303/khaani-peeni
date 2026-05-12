@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Pencil, Plus, Table2, Trash2, Users } from "lucide-react";
+import { Pencil, Table2, Trash2, Users } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Badge } from "@renderer/components/ui/badge";
 import { ConfirmationModal } from "@renderer/components/modals/ConfirmationModal";
@@ -8,7 +8,7 @@ import { InfoModal } from "@renderer/components/modals/InfoModal";
 import { TextInput } from "@renderer/components/forms/TextInput";
 import { NumberInput } from "@renderer/components/forms/NumberInput";
 import { SettingsSectionShell } from "@renderer/pages/settings/SettingsSectionShell";
-import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@renderer/lib/api";
+import { ApiError, apiDelete, apiGet, apiPut } from "@renderer/lib/api";
 import { useToast } from "@renderer/hooks/useToast";
 import { useAuthStore } from "@renderer/stores/auth-store";
 import { cn } from "@renderer/lib/utils";
@@ -29,12 +29,6 @@ export const TableManagementSection = (): JSX.Element => {
   const [tables, setTables] = useState<TableListRow[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [addModalOpen, setAddModalOpen] = useState(false);
-  const [addName, setAddName] = useState("");
-  const [addSeats, setAddSeats] = useState("4");
-  const [addNameErr, setAddNameErr] = useState<string | undefined>();
-  const [adding, setAdding] = useState(false);
-
   const [editing, setEditing] = useState<TableListRow | null>(null);
   const [editName, setEditName] = useState("");
   const [editSeats, setEditSeats] = useState("");
@@ -53,7 +47,7 @@ export const TableManagementSection = (): JSX.Element => {
     setLoading(true);
     try {
       const list = await apiGet<TableListRow[]>("/api/tables", token);
-      setTables(list);
+      setTables(list.filter((t) => t.isActive));
     } catch {
       showError("Failed to load tables.");
     } finally {
@@ -65,18 +59,6 @@ export const TableManagementSection = (): JSX.Element => {
     void loadTables();
   }, [loadTables]);
 
-  const openAddModal = (): void => {
-    setAddNameErr(undefined);
-    setAddName("");
-    setAddSeats("4");
-    setAddModalOpen(true);
-  };
-
-  const closeAddModal = (): void => {
-    setAddModalOpen(false);
-    setAddNameErr(undefined);
-  };
-
   const openEdit = (row: TableListRow): void => {
     setEditing(row);
     setEditName(row.name);
@@ -87,34 +69,6 @@ export const TableManagementSection = (): JSX.Element => {
   const closeEdit = (): void => {
     setEditing(null);
     setEditNameErr(undefined);
-  };
-
-  const onAddTable = async (): Promise<void> => {
-    setAddNameErr(undefined);
-    const name = addName.trim();
-    if (!name) {
-      setAddNameErr("Table name is required.");
-      return;
-    }
-    const seats = Number.parseInt(addSeats, 10);
-    if (!Number.isFinite(seats) || seats < 1 || seats > 50) {
-      showError("Seats must be between 1 and 50.");
-      return;
-    }
-    if (!token) {
-      return;
-    }
-    setAdding(true);
-    try {
-      const created = await apiPost<TableListRow>("/api/tables", { name, seats }, token);
-      setTables((prev) => [...prev, created]);
-      showSuccess("Table added successfully.");
-      closeAddModal();
-    } catch {
-      showError("Could not add table. Please try again.");
-    } finally {
-      setAdding(false);
-    }
   };
 
   const onSaveEdit = async (): Promise<void> => {
@@ -175,11 +129,7 @@ export const TableManagementSection = (): JSX.Element => {
         setTables((prev) => prev.filter((t) => t.id !== rowId));
         showSuccess("Table deleted.");
       } else {
-        setTables((prev) =>
-          prev.map((t) =>
-            t.id === rowId ? { ...t, isActive: false, deleteScenario: "soft" as const } : t
-          )
-        );
+        setTables((prev) => prev.filter((t) => t.id !== rowId));
         showSuccess("Table disabled.");
       }
       setDeleteConfirmRow(null);
@@ -207,20 +157,11 @@ export const TableManagementSection = (): JSX.Element => {
   return (
     <SettingsSectionShell
       title="Table Management"
-      description="Create and maintain physical tables. Tables appear in the Orders module for dine-in outlets."
-      titleAction={
-        <Button
-          type="button"
-          size="icon"
-          className="h-10 w-10 shrink-0 rounded-full bg-accent text-fg-white hover:brightness-110"
-          aria-label="Add table"
-          title="Add table"
-          onClick={openAddModal}
-        >
-          <Plus className="h-5 w-5" strokeWidth={2.5} />
-        </Button>
-      }
+      description="Review and update existing tables."
     >
+      <div className="mb-4 rounded-lg border border-bg-modal bg-bg-card px-4 py-3 text-sm text-fg-muted">
+        Tables can now be created and managed from the Infrastructure module using the layout editor.
+      </div>
       {loading ? (
         <div className="space-y-3">
           <div className="h-16 animate-pulse rounded-lg bg-bg-modal" />
@@ -230,7 +171,7 @@ export const TableManagementSection = (): JSX.Element => {
         <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-bg-modal py-12">
           <Table2 className="mb-2 h-10 w-10 text-fg-muted" aria-hidden />
           <p className="max-w-sm text-center text-sm text-fg-muted">
-            No tables created yet. Use the add button above to create your first table.
+            No active tables found.
           </p>
         </div>
       ) : (
@@ -263,47 +204,6 @@ export const TableManagementSection = (): JSX.Element => {
           ))}
         </ul>
       )}
-
-      <Dialog.Root open={addModalOpen} onOpenChange={(o) => !o && closeAddModal()}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl focus:outline-none">
-            <Dialog.Title className="text-lg font-semibold text-fg-white">Add Table</Dialog.Title>
-            <p className="mt-1 text-sm text-fg-muted">Create a new table for the floor plan.</p>
-            <div className="mt-4 space-y-4">
-              <TextInput
-                id="add-table-name"
-                label="Table Name"
-                placeholder="e.g. Table 1, Table A, Window Seat"
-                value={addName}
-                onChange={(e) => setAddName(e.target.value)}
-                error={addNameErr}
-              />
-              <NumberInput
-                id="add-table-seats"
-                label="Seats"
-                min={1}
-                max={50}
-                value={addSeats}
-                onChange={(e) => setAddSeats(e.target.value)}
-              />
-            </div>
-            <div className="mt-6 flex justify-end gap-2">
-              <Button type="button" variant="secondary" onClick={closeAddModal}>
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                className="bg-accent text-fg-white hover:brightness-110"
-                disabled={adding}
-                onClick={() => void onAddTable()}
-              >
-                Add Table
-              </Button>
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
 
       <Dialog.Root open={Boolean(editing)} onOpenChange={(o) => !o && closeEdit()}>
         <Dialog.Portal>

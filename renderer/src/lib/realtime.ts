@@ -130,11 +130,6 @@ const attachNotificationListeners = (s: Socket): void => {
       orderId: (o.orderId ?? o.order_id ?? "?") as string | number,
       tableRef: str(o.tableRef ?? o.table_ref ?? o.table ?? "—", "—"),
     });
-    const msg =
-      typeof o.message === "string" && o.message.trim()
-        ? o.message.trim()
-        : "KOT could not be delivered to kitchen. It will retry automatically every 30 seconds. You will be notified when delivered.";
-    useUIStore.getState().addToast("warning", msg, { persistent: true });
   });
 
   s.on("KOT_SENT", (data: unknown) => {
@@ -194,6 +189,42 @@ const attachNotificationListeners = (s: Socket): void => {
       type: "FOOD_READY_AT_PASS",
       orderId: Number.isFinite(orderId) ? orderId : 0,
       refLabel,
+    });
+  });
+
+  s.on("WARNING_ISSUED", (data: unknown) => {
+    const o = asRecord(data);
+    if (!o) {
+      return;
+    }
+    const severityRaw = str(o.severity, "LOW").toUpperCase();
+    const severity = ["LOW", "MEDIUM", "HIGH"].includes(severityRaw) ? (severityRaw as "LOW" | "MEDIUM" | "HIGH") : "LOW";
+    push({
+      type: "WARNING_ISSUED",
+      severity,
+      issuerName: str(o.issuer_name ?? o.issuerName, "Manager"),
+      messagePreview: str(o.message_preview ?? o.messagePreview, ""),
+    });
+    // Flag the sidebar profile card with a red border until the recipient
+    // opens their Profile page and scrolls down to the Warnings section.
+    useUIStore.getState().setHasUnseenWarnings(true);
+  });
+
+  s.on("LEAVE_REQUESTED", (data: unknown) => {
+    const o = asRecord(data);
+    if (!o) {
+      return;
+    }
+    const userIdRaw = o.user_id ?? o.userId;
+    const userId = typeof userIdRaw === "number" ? userIdRaw : Number.parseInt(String(userIdRaw ?? ""), 10);
+    const ltRaw = str(o.leave_type ?? o.leaveType, "FULL_DAY").toUpperCase();
+    const leaveType: "FULL_DAY" | "HALF_DAY" = ltRaw === "HALF_DAY" ? "HALF_DAY" : "FULL_DAY";
+    push({
+      type: "LEAVE_REQUESTED",
+      userId: Number.isFinite(userId) ? userId : 0,
+      userName: str(o.user_name ?? o.userName, "Staff"),
+      date: str(o.date, ""),
+      leaveType,
     });
   });
 
@@ -299,19 +330,19 @@ export const disconnectRealtime = (): void => {
 /** Kitchen display: register this socket so KOT delivery checks see the display (Sprint 18). */
 export const registerAsKitchenDisplay = (): (() => void) => {
   ensureRealtimeConnected();
-  if (!socket) {
+  const s = socket;
+  if (!s) {
     return () => {};
   }
   const reg = (): void => {
-    socket?.emit("REGISTER_KITCHEN_DISPLAY");
+    s.emit("REGISTER_KITCHEN_DISPLAY");
   };
-  if (socket.connected) {
+  s.on("connect", reg);
+  if (s.connected) {
     reg();
-  } else {
-    socket.once("connect", reg);
   }
   return () => {
-    socket?.off("connect", reg);
+    s.off("connect", reg);
   };
 };
 
@@ -363,6 +394,10 @@ const samplePayload = (type: NotificationType): NotificationPayload => {
       return { type, entityType: "order", entityId: 99, device1: "Counter-1", device2: "Counter-2" };
     case "GENERAL":
       return { type, message: "System maintenance completes at midnight." };
+    case "WARNING_ISSUED":
+      return { type, severity: "LOW", issuerName: "Admin", messagePreview: "Please follow attendance policy." };
+    case "LEAVE_REQUESTED":
+      return { type, userId: 1, userName: "Staff Member", date: new Date().toISOString().slice(0, 10), leaveType: "FULL_DAY" };
     default:
       return { type: "GENERAL", message: "Test notification" };
   }
@@ -383,6 +418,8 @@ export const attachNotificationDevHelper = (): void => {
       "KOT_FAILURE",
       "CANCELLATION_STOCK_REVERSAL",
       "SYNC_CONFLICT",
+      "WARNING_ISSUED",
+      "LEAVE_REQUESTED",
       "GENERAL",
     ];
     if (arg === "ALL") {

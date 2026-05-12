@@ -25,6 +25,13 @@ const ADMIN_PERMISSIONS = [
   "CAN_MANAGE_STAFF",
   "CAN_MANAGE_ROLES",
   "CAN_CONFIGURE_SETTINGS",
+  "CAN_MANAGE_STAFF_ATTENDANCE",
+  "CAN_MANAGE_LEAVE_REQUESTS",
+  "CAN_CREATE_WARNING",
+  "CAN_MANAGE_TABLES",
+  "CAN_MANAGE_NOTICES",
+  "CAN_VIEW_AUDIT_LOGS",
+  "CAN_MANAGE_RESERVATIONS",
 ] as const;
 
 const CASHIER_PERMISSIONS = [
@@ -37,18 +44,31 @@ const CASHIER_PERMISSIONS = [
   "CAN_MARK_ORDER_COMPLETED",
   "CAN_SEND_KOT",
   "CAN_PRINT_INVOICE",
+  "CAN_MANAGE_RESERVATIONS",
 ] as const;
 
 const WAITER_PERMISSIONS = [
-  "ACCESS_DASHBOARD",
   "ACCESS_ORDERS",
   "CAN_CREATE_ORDER",
   "CAN_EDIT_ORDER",
   "CAN_MARK_ORDER_COMPLETED",
   "CAN_SEND_KOT",
+  "CAN_MANAGE_RESERVATIONS",
 ] as const;
 
 const KITCHEN_PERMISSIONS = ["ACCESS_ORDERS", "CAN_LOG_WASTAGE"] as const;
+const MANAGER_PERMISSIONS = [
+  ...CASHIER_PERMISSIONS,
+  "ACCESS_SETTINGS",
+  "CAN_MANAGE_STAFF",
+  "CAN_MANAGE_ROLES",
+  "CAN_MANAGE_STAFF_ATTENDANCE",
+  "CAN_MANAGE_LEAVE_REQUESTS",
+  "CAN_CREATE_WARNING",
+  "CAN_MANAGE_TABLES",
+  "CAN_MANAGE_NOTICES",
+  "CAN_VIEW_AUDIT_LOGS",
+] as const;
 
 export const runSeedIfNeeded = (db: Db): void => {
   const row = db
@@ -66,6 +86,7 @@ export const runSeedIfNeeded = (db: Db): void => {
       { name: "Cashier", isDefault: 1 },
       { name: "Waiter", isDefault: 1 },
       { name: "Kitchen Staff", isDefault: 1 },
+      { name: "Manager", isDefault: 1 },
     ])
     .run();
 
@@ -86,6 +107,7 @@ export const runSeedIfNeeded = (db: Db): void => {
   insertPerms("Cashier", CASHIER_PERMISSIONS);
   insertPerms("Waiter", WAITER_PERMISSIONS);
   insertPerms("Kitchen Staff", KITCHEN_PERMISSIONS);
+  insertPerms("Manager", MANAGER_PERMISSIONS);
 
   db.insert(paymentModes)
     .values([

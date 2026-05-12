@@ -85,6 +85,153 @@
       "when": 1776174300000,
       "tag": "0011_sprint19_custom_field_values_customers",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1776180000000,
+      "tag": "0012_order_food_ready_notified_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1777000000000,
+      "tag": "0013_sprint21_infrastructure",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1777010000000,
+      "tag": "0014_sprint21b_banquet_booking",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1777020000000,
+      "tag": "0015_sprint21b_floor_viewport",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1777030000000,
+      "tag": "0016_sprint22_bms_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1777500000000,
+      "tag": "0017_sprint23_staff_management",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1777600000000,
+      "tag": "0018_sprint23_admin_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1777700000000,
+      "tag": "0019_waiter_no_dashboard",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1777800000000,
+      "tag": "0020_manager_settings_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1777900000000,
+      "tag": "0021_manager_audit_view",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1778000000000,
+      "tag": "0022_sprint24_loyalty_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1778100000000,
+      "tag": "0023_sprint24_order_items_loyalty_flag",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1778200000000,
+      "tag": "0024_sprint24_receipts_tier",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1778300000000,
+      "tag": "0025_sprint24_revision_loyalty_v2",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1778400000000,
+      "tag": "0026_normalize_branch_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1778500000000,
+      "tag": "0027_normalize_stock_ledger_branch_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1778600000000,
+      "tag": "0028_sprint25_promo_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1778700000000,
+      "tag": "0029_sprint25_suppliers_reservations",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1778800000000,
+      "tag": "0030_sprint25_banquet_full_payment",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1778900000000,
+      "tag": "0031_backfill_stock_ledger_branch",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1779000000000,
+      "tag": "0032_order_items_food_ready_notified_at",
+      "breakpoints": true
     }
   ]
 }

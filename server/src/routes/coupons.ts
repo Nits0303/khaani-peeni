@@ -1,7 +1,7 @@
 import { Router } from "express";
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "../db";
-import { coupons, outletConfig } from "../db/schema";
+import { couponCustomerUsage, coupons, outletConfig } from "../db/schema";
 import { insertAuditLog } from "../lib/audit-log";
 import { sendError, sendSuccess } from "../lib/api-response";
 import { checkCouponDatesInOutlet, normalizeCouponDateInput } from "../lib/coupon-dates";
@@ -50,6 +50,7 @@ const mapCouponRow = (r: typeof coupons.$inferSelect) => ({
   valid_from: r.validFrom,
   valid_until: r.validUntil,
   is_active: r.isActive === 1,
+  per_customer_limit: r.perCustomerLimit,
   created_at: r.createdAt,
 });
 
@@ -64,6 +65,7 @@ const couponAuditSnapshot = (r: typeof coupons.$inferSelect) => ({
   valid_from: r.validFrom,
   valid_until: r.validUntil,
   is_active: r.isActive === 1,
+  per_customer_limit: r.perCustomerLimit,
 });
 
 const getOutletTimezone = (): string => {
@@ -173,6 +175,13 @@ router.post("/", (req, res) => {
     sendError(res, 400, "VALIDATION_ERROR", "valid_until must be on or after valid_from.");
     return;
   }
+  const perCustomerLimit = body.per_customer_limit === undefined || body.per_customer_limit === null || body.per_customer_limit === ""
+    ? 0
+    : Number(body.per_customer_limit);
+  if (!Number.isInteger(perCustomerLimit) || perCustomerLimit < 0) {
+    sendError(res, 400, "VALIDATION_ERROR", "per_customer_limit must be a non-negative integer.");
+    return;
+  }
 
   try {
     const db = getDb();
@@ -194,6 +203,7 @@ router.post("/", (req, res) => {
         validFrom: vf,
         validUntil: vu,
         isActive: body.is_active === false ? 0 : 1,
+        perCustomerLimit,
       })
       .returning()
       .get();
@@ -249,6 +259,7 @@ router.put("/:id", (req, res) => {
       validFrom?: string | null;
       validUntil?: string | null;
       isActive?: number;
+      perCustomerLimit?: number;
     } = {};
 
     if (body.discount_type !== undefined) {
@@ -325,6 +336,14 @@ router.put("/:id", (req, res) => {
     }
     if (body.is_active !== undefined) {
       setObj.isActive = Boolean(body.is_active) ? 1 : 0;
+    }
+    if (body.per_customer_limit !== undefined) {
+      const n = body.per_customer_limit === null || body.per_customer_limit === "" ? 0 : Number(body.per_customer_limit);
+      if (!Number.isInteger(n) || n < 0) {
+        sendError(res, 400, "VALIDATION_ERROR", "per_customer_limit must be a non-negative integer.");
+        return;
+      }
+      setObj.perCustomerLimit = n;
     }
 
     if (Object.keys(setObj).length === 0) {
@@ -431,12 +450,44 @@ router.post("/validate", (req, res) => {
       sendError(res, 400, "VALIDATION_ERROR", "order_amount must be a non-negative integer (paise).");
       return;
     }
+    const customerIdRaw = body.customer_id;
+    const customerId =
+      customerIdRaw === null || customerIdRaw === undefined || customerIdRaw === ""
+        ? null
+        : Number(customerIdRaw);
+    if (customerId !== null && !Number.isInteger(customerId)) {
+      sendError(res, 400, "VALIDATION_ERROR", "customer_id must be an integer when provided.");
+      return;
+    }
 
     const db = getDb();
     const row = db.select().from(coupons).where(sql`upper(${coupons.code}) = ${codeRaw}`).get();
     if (!row) {
       sendSuccess(res, { valid: false, error: "NOT_FOUND", message: "Invalid coupon code." });
       return;
+    }
+    if (row.perCustomerLimit > 0) {
+      if (customerId == null) {
+        sendSuccess(res, {
+          valid: false,
+          error: "CUSTOMER_REQUIRED",
+          message: "Link a customer to use this coupon.",
+        });
+        return;
+      }
+      const usage = db
+        .select()
+        .from(couponCustomerUsage)
+        .where(and(eq(couponCustomerUsage.couponId, row.id), eq(couponCustomerUsage.customerId, customerId)))
+        .get();
+      if (usage && usage.timesUsed >= row.perCustomerLimit) {
+        sendSuccess(res, {
+          valid: false,
+          error: "PER_CUSTOMER_LIMIT",
+          message: "This coupon has already been used the maximum number of times by this customer.",
+        });
+        return;
+      }
     }
     const tz = getOutletTimezone();
     validateRow(res, row, orderAmount, tz);

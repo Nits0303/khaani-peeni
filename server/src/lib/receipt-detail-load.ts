@@ -36,6 +36,8 @@ export const snakeReceipt = (r: typeof receipts.$inferSelect) => ({
   discount_type: r.discountType,
   discount_value: r.discountValue,
   coupon_code: r.couponCode,
+  loyalty_points_deducted: r.loyaltyPointsDeducted,
+  loyalty_points_earned: r.loyaltyPointsEarned,
   additional_charges_amount: r.additionalChargesAmount,
   round_off_amount: r.roundOffAmount,
   total_amount: r.totalAmount,
@@ -92,6 +94,7 @@ export const loadReceiptPrintLines = (
   unit_price_paise: number;
   line_total_paise: number;
   is_taxable: boolean;
+  is_loyalty_reward: boolean;
   modifiers: { name: string; qty: number; price_each_paise: number }[];
 }[] => {
   const ois = tx.select().from(orderItems).where(eq(orderItems.orderId, orderId)).orderBy(asc(orderItems.id)).all();
@@ -102,6 +105,7 @@ export const loadReceiptPrintLines = (
     unit_price_paise: number;
     line_total_paise: number;
     is_taxable: boolean;
+    is_loyalty_reward: boolean;
     modifiers: { name: string; qty: number; price_each_paise: number }[];
   }[] = [];
   for (const it of ois) {
@@ -122,6 +126,7 @@ export const loadReceiptPrintLines = (
       unit_price_paise: unitBase,
       line_total_paise: lineTotal,
       is_taxable: it.isTaxableSnapshot === 1,
+      is_loyalty_reward: it.isLoyaltyReward === 1,
       modifiers: mods.map((m) => ({
         name: m.modifierNameSnapshot,
         qty: m.quantity,

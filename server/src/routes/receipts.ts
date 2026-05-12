@@ -27,6 +27,7 @@ import {
 } from "../db/schema";
 import { insertAuditLog } from "../lib/audit-log";
 import { sendError, sendSuccess } from "../lib/api-response";
+import { runLoyaltyReversalForVoidedReceipt } from "../lib/loyalty-void-v2";
 import {
   buildPrintPayloadFromSnapshotJson,
   loadCustomerName,
@@ -138,11 +139,16 @@ router.get("/", (req, res) => {
     return;
   }
   const outlet = loadOutlet();
+  const activeBranch = req.branch;
   if (!outlet) {
     sendError(res, 500, "OUTLET_MISSING", "Outlet configuration is missing.");
     return;
   }
-  const branchId = outlet.branchId;
+  if (!activeBranch) {
+    sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
+    return;
+  }
+  const branchId = activeBranch.id;
   const tz = outlet.timezone ?? "UTC";
   const maxDays = isAdminRole(req) ? 365 : 31;
 
@@ -323,6 +329,204 @@ router.get("/:id/versions", (req, res) => {
   sendSuccess(res, { versions: vers });
 });
 
+interface BuildPrintDataResult {
+  ok: boolean;
+  status?: number;
+  errCode?: string;
+  errMsg?: string;
+  payload?: ReturnType<typeof buildPrintPayloadFromSnapshotJson>;
+  receiptNumber?: string;
+}
+
+const buildPrintDataForReceipt = (
+  req: Request,
+  id: number,
+  rawLabel: string,
+  rawVersion: number | null
+): BuildPrintDataResult => {
+  const label =
+    rawLabel === "VOID" || rawLabel === "REVISED" || rawLabel === "ORIGINAL" ? rawLabel : null;
+  const printVersion = rawVersion;
+  const db = getDb();
+  const outlet = loadOutlet();
+  if (!outlet) {
+    return { ok: false, status: 500, errCode: "OUTLET_MISSING", errMsg: "Outlet configuration is missing." };
+  }
+  const rec = db.select().from(receipts).where(eq(receipts.id, id)).get();
+  if (!rec) {
+    return { ok: false, status: 404, errCode: "NOT_FOUND", errMsg: "Receipt not found." };
+  }
+  const orderRow = db.select().from(orders).where(eq(orders.id, rec.orderId)).get();
+  if (!orderRow) {
+    return { ok: false, status: 404, errCode: "NOT_FOUND", errMsg: "Order not found." };
+  }
+  if (printVersion != null && printVersion > rec.version) {
+    return { ok: false, status: 400, errCode: "INVALID_VERSION", errMsg: "Invalid receipt version." };
+  }
+  if (printVersion != null && printVersion < rec.version && !canSeeVersionSnapshots(req)) {
+    return {
+      ok: false,
+      status: 403,
+      errCode: "FORBIDDEN",
+      errMsg: "You cannot print superseded receipt versions.",
+    };
+  }
+  try {
+    const payload = db.transaction((tx) => {
+      const tableName = loadTableName(tx, orderRow.tableId);
+      const billerName = loadUserName(tx, rec.billedBy);
+      const creatorName = loadUserName(tx, orderRow.createdBy);
+
+      if (printVersion != null && printVersion < rec.version) {
+        const verRow = tx
+          .select()
+          .from(receiptVersions)
+          .where(and(eq(receiptVersions.receiptId, id), eq(receiptVersions.versionNumber, printVersion)))
+          .get();
+        if (!verRow) {
+          throw new Error("SNAPSHOT_NOT_FOUND");
+        }
+        return buildPrintPayloadFromSnapshotJson(
+          verRow.snapshotJson,
+          outlet,
+          orderRow,
+          tableName,
+          creatorName,
+          billerName,
+          label ?? "ORIGINAL"
+        );
+      }
+
+      const pm =
+        rec.paymentModeId != null ? tx.select().from(paymentModes).where(eq(paymentModes.id, rec.paymentModeId)).get() : null;
+      const lines = loadReceiptPrintLines(tx, rec.orderId);
+      const allCharges = tx.select().from(additionalCharges).where(eq(additionalCharges.isActive, 1)).all();
+      const chargeById = new Map(allCharges.map((c) => [c.id, c]));
+      const linesCalc: BillingLineInput[] = [];
+      let loyaltyGstPaise = 0;
+      const taxMode = outlet.taxMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE";
+      for (const it of tx.select().from(orderItems).where(eq(orderItems.orderId, rec.orderId)).orderBy(asc(orderItems.id)).all()) {
+        if (it.isCancelled) {
+          continue;
+        }
+        const mods = tx.select().from(orderItemModifiers).where(eq(orderItemModifiers.orderItemId, it.id)).all();
+        const lineTotal = lineTotalFromParts(
+          it.priceSnapshot,
+          it.quantity,
+          mods.map((m) => ({ price_snapshot: m.priceSnapshot, quantity: m.quantity }))
+        );
+        linesCalc.push({ lineTotalPaise: lineTotal, isTaxable: it.isTaxableSnapshot === 1 });
+        if (it.isLoyaltyReward === 1 && it.isTaxableSnapshot === 1) {
+          const giftPrice = (it.loyaltyGstBasePrice || 0) * it.quantity;
+          if (giftPrice > 0) {
+            loyaltyGstPaise +=
+              taxMode === "INCLUSIVE"
+                ? giftPrice - Math.round((giftPrice * 10000) / (10000 + outlet.gstRate))
+                : Math.round((giftPrice * outlet.gstRate) / 10000);
+          }
+        }
+      }
+      let discountInput: PredefinedDiscountCalcInput = { kind: "none" };
+      if (rec.couponCode) {
+        discountInput = { kind: "coupon", discountAmountPaise: rec.discountAmount };
+      } else if (rec.discountType === "PERCENTAGE" || rec.discountType === "FLAT") {
+        if (rec.discountValue != null) {
+          discountInput = {
+            kind: "predefined",
+            discountType: rec.discountType as "PERCENTAGE" | "FLAT",
+            value: rec.discountValue,
+            maxDiscountCapPaise: null,
+          };
+        }
+      }
+      const chargeInputs: AdditionalChargeCalcInput[] = allCharges
+        .filter((c) => appliesChargeToOrder(c.applyTo, orderRow.orderType))
+        .map((c) => ({
+          id: c.id,
+          chargeType: c.chargeType as "PERCENTAGE" | "FLAT",
+          value: c.value,
+          included: true,
+        }));
+      const calc = computeBilling({
+        lines: linesCalc,
+        taxCalcModeSnapshot: orderRow.taxCalcModeSnapshot,
+        gstRate: outlet.gstRate,
+        discount: discountInput,
+        additionalCharges: chargeInputs,
+        extraTaxAmountPaise: loyaltyGstPaise,
+      });
+      const chargeBreakdownNamed = calc.chargeBreakdown.map((cb) => ({
+        id: cb.id,
+        name: chargeById.get(cb.id)?.name ?? "Charge",
+        amount_paise: cb.amountPaise,
+      }));
+      let discountLabel: string | null = rec.couponCode ?? null;
+      if (!discountLabel && (rec.discountType === "PERCENTAGE" || rec.discountType === "FLAT")) {
+        const did = resolvePredefinedDiscountId(tx, rec, orderRow.orderType);
+        if (did != null) {
+          const d = tx.select().from(discounts).where(eq(discounts.id, did)).get();
+          discountLabel = d?.name ?? null;
+        }
+      }
+      const autoVoid = rec.status === "VOID" ? "VOID" : null;
+      const stateLabel = label ?? autoVoid;
+      return {
+        receipt_number: rec.receiptNumber,
+        invoice_state_label: stateLabel,
+        outlet: {
+          shop_name: outlet.shopName,
+          address: outlet.address,
+          phone: outlet.phone,
+          email: outlet.email,
+          gstin: outlet.gstin,
+          fssai_number: outlet.fssaiNumber,
+          currency_symbol: outlet.currencySymbol,
+          currency_code: outlet.currencyCode,
+          tax_mode: outlet.taxMode,
+          gst_rate: outlet.gstRate,
+        },
+        order: {
+          id: orderRow.id,
+          order_type: orderRow.orderType,
+          table_name: tableName,
+          customer_name: orderRow.customerName,
+          token_number: orderRow.tokenNumber,
+        },
+        lines,
+        calc: {
+          subtotal_paise: rec.subtotal,
+          discount_amount_paise: rec.discountAmount,
+          tax_amount_paise: rec.taxAmount,
+          loyalty_gst_amount_paise: loyaltyGstPaise,
+          gst_percent_display: calc.displayGstPercent,
+          additional_charges_amount_paise: rec.additionalChargesAmount,
+          charge_breakdown: chargeBreakdownNamed,
+          round_off_paise: rec.roundOffAmount,
+          final_total_paise: rec.totalAmount,
+        },
+        discount_label: discountLabel,
+        payment_mode_name: pm?.name ?? "—",
+        payment_status: rec.paymentStatus,
+        served_by_name: creatorName,
+        billed_by_name: billerName,
+        loyalty: {
+          points_earned: rec.loyaltyPointsEarned,
+          points_deducted: rec.loyaltyPointsDeducted,
+          new_balance: null,
+        },
+      };
+    });
+    return { ok: true, payload, receiptNumber: rec.receiptNumber };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "";
+    if (msg === "SNAPSHOT_NOT_FOUND") {
+      return { ok: false, status: 404, errCode: "NOT_FOUND", errMsg: "Version snapshot not found." };
+    }
+    console.error("[receipts/print-data builder]", e);
+    return { ok: false, status: 500, errCode: "SERVER_ERROR", errMsg: "Could not build print data." };
+  }
+};
+
 router.get("/:id/print-data", (req, res) => {
   if (!checkPermission(req, res, "CAN_PRINT_INVOICE")) {
     return;
@@ -333,183 +537,47 @@ router.get("/:id/print-data", (req, res) => {
     return;
   }
   const labelRaw = typeof req.query.label === "string" ? req.query.label.trim().toUpperCase() : "";
-  const label =
-    labelRaw === "VOID" || labelRaw === "REVISED" || labelRaw === "ORIGINAL" ? labelRaw : null;
   const versionQ = req.query.version != null ? Number.parseInt(String(req.query.version), 10) : NaN;
   const printVersion = Number.isInteger(versionQ) ? versionQ : null;
 
-  const db = getDb();
-  const outlet = loadOutlet();
-  if (!outlet) {
-    sendError(res, 500, "OUTLET_MISSING", "Outlet configuration is missing.");
+  const result = buildPrintDataForReceipt(req, id, labelRaw, printVersion);
+  if (!result.ok) {
+    sendError(res, result.status ?? 500, result.errCode ?? "SERVER_ERROR", result.errMsg ?? "Could not build print data.");
     return;
   }
-  const rec = db.select().from(receipts).where(eq(receipts.id, id)).get();
-  if (!rec) {
-    sendError(res, 404, "NOT_FOUND", "Receipt not found.");
+  sendSuccess(res, { print: result.payload });
+});
+
+router.get("/:id/pdf-data", (req, res) => {
+  if (!checkPermission(req, res, "CAN_PRINT_INVOICE")) {
     return;
   }
-  const orderRow = db.select().from(orders).where(eq(orders.id, rec.orderId)).get();
-  if (!orderRow) {
-    sendError(res, 404, "NOT_FOUND", "Order not found.");
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isInteger(id)) {
+    sendError(res, 400, "INVALID_ID", "Invalid receipt id.");
     return;
   }
+  const labelRaw = typeof req.query.label === "string" ? req.query.label.trim().toUpperCase() : "";
+  const versionQ = req.query.version != null ? Number.parseInt(String(req.query.version), 10) : NaN;
+  const printVersion = Number.isInteger(versionQ) ? versionQ : null;
 
-  if (printVersion != null && printVersion > rec.version) {
-    sendError(res, 400, "INVALID_VERSION", "Invalid receipt version.");
-    return;
-  }
-
-  if (printVersion != null && printVersion < rec.version && !canSeeVersionSnapshots(req)) {
-    sendError(res, 403, "FORBIDDEN", "You cannot print superseded receipt versions.");
-    return;
-  }
-
-  let payload: ReturnType<typeof buildPrintPayloadFromSnapshotJson> | null = null;
-  try {
-    payload = db.transaction((tx) => {
-    const tableName = loadTableName(tx, orderRow.tableId);
-    const billerName = loadUserName(tx, rec.billedBy);
-    const creatorName = loadUserName(tx, orderRow.createdBy);
-
-    if (printVersion != null && printVersion < rec.version) {
-      const verRow = tx
-        .select()
-        .from(receiptVersions)
-        .where(and(eq(receiptVersions.receiptId, id), eq(receiptVersions.versionNumber, printVersion)))
-        .get();
-      if (!verRow) {
-        throw new Error("SNAPSHOT_NOT_FOUND");
-      }
-      return buildPrintPayloadFromSnapshotJson(
-        verRow.snapshotJson,
-        outlet,
-        orderRow,
-        tableName,
-        creatorName,
-        billerName,
-        label ?? "ORIGINAL"
-      );
-    }
-
-    const pm =
-      rec.paymentModeId != null ? tx.select().from(paymentModes).where(eq(paymentModes.id, rec.paymentModeId)).get() : null;
-    const lines = loadReceiptPrintLines(tx, rec.orderId);
-    const allCharges = tx.select().from(additionalCharges).where(eq(additionalCharges.isActive, 1)).all();
-    const chargeById = new Map(allCharges.map((c) => [c.id, c]));
-    const linesCalc: BillingLineInput[] = [];
-    for (const it of tx.select().from(orderItems).where(eq(orderItems.orderId, rec.orderId)).orderBy(asc(orderItems.id)).all()) {
-      if (it.isCancelled) {
-        continue;
-      }
-      const mods = tx.select().from(orderItemModifiers).where(eq(orderItemModifiers.orderItemId, it.id)).all();
-      const lineTotal = lineTotalFromParts(
-        it.priceSnapshot,
-        it.quantity,
-        mods.map((m) => ({ price_snapshot: m.priceSnapshot, quantity: m.quantity }))
-      );
-      linesCalc.push({ lineTotalPaise: lineTotal, isTaxable: it.isTaxableSnapshot === 1 });
-    }
-    let discountInput: PredefinedDiscountCalcInput = { kind: "none" };
-    if (rec.couponCode) {
-      discountInput = { kind: "coupon", discountAmountPaise: rec.discountAmount };
-    } else if (rec.discountType === "PERCENTAGE" || rec.discountType === "FLAT") {
-      if (rec.discountValue != null) {
-        discountInput = {
-          kind: "predefined",
-          discountType: rec.discountType as "PERCENTAGE" | "FLAT",
-          value: rec.discountValue,
-          maxDiscountCapPaise: null,
-        };
-      }
-    }
-    const chargeInputs: AdditionalChargeCalcInput[] = allCharges
-      .filter((c) => appliesChargeToOrder(c.applyTo, orderRow.orderType))
-      .map((c) => ({
-        id: c.id,
-        chargeType: c.chargeType as "PERCENTAGE" | "FLAT",
-        value: c.value,
-        included: true,
-      }));
-    const calc = computeBilling({
-      lines: linesCalc,
-      taxCalcModeSnapshot: orderRow.taxCalcModeSnapshot,
-      gstRate: outlet.gstRate,
-      discount: discountInput,
-      additionalCharges: chargeInputs,
-    });
-    const chargeBreakdownNamed = calc.chargeBreakdown.map((cb) => ({
-      id: cb.id,
-      name: chargeById.get(cb.id)?.name ?? "Charge",
-      amount_paise: cb.amountPaise,
-    }));
-    let discountLabel: string | null = rec.couponCode ?? null;
-    if (!discountLabel && (rec.discountType === "PERCENTAGE" || rec.discountType === "FLAT")) {
-      const did = resolvePredefinedDiscountId(tx, rec, orderRow.orderType);
-      if (did != null) {
-        const d = tx.select().from(discounts).where(eq(discounts.id, did)).get();
-        discountLabel = d?.name ?? null;
-      }
-    }
-    const autoVoid = rec.status === "VOID" ? "VOID" : null;
-    const stateLabel = label ?? autoVoid;
-    return {
-      receipt_number: rec.receiptNumber,
-      invoice_state_label: stateLabel,
-      outlet: {
-        shop_name: outlet.shopName,
-        address: outlet.address,
-        phone: outlet.phone,
-        email: outlet.email,
-        gstin: outlet.gstin,
-        fssai_number: outlet.fssaiNumber,
-        currency_symbol: outlet.currencySymbol,
-        currency_code: outlet.currencyCode,
-        tax_mode: outlet.taxMode,
-        gst_rate: outlet.gstRate,
-      },
-      order: {
-        id: orderRow.id,
-        order_type: orderRow.orderType,
-        table_name: tableName,
-        customer_name: orderRow.customerName,
-        token_number: orderRow.tokenNumber,
-      },
-      lines,
-      calc: {
-        subtotal_paise: rec.subtotal,
-        discount_amount_paise: rec.discountAmount,
-        tax_amount_paise: rec.taxAmount,
-        gst_percent_display: calc.displayGstPercent,
-        additional_charges_amount_paise: rec.additionalChargesAmount,
-        charge_breakdown: chargeBreakdownNamed,
-        round_off_paise: rec.roundOffAmount,
-        final_total_paise: rec.totalAmount,
-      },
-      discount_label: discountLabel,
-      payment_mode_name: pm?.name ?? "—",
-      payment_status: rec.paymentStatus,
-      served_by_name: creatorName,
-      billed_by_name: billerName,
-    };
-    });
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : "";
-    if (msg === "SNAPSHOT_NOT_FOUND") {
-      sendError(res, 404, "NOT_FOUND", "Version snapshot not found.");
-      return;
-    }
-    console.error("[receipts/print-data]", e);
-    sendError(res, 500, "SERVER_ERROR", "Could not build print data.");
+  const result = buildPrintDataForReceipt(req, id, labelRaw, printVersion);
+  if (!result.ok) {
+    sendError(res, result.status ?? 500, result.errCode ?? "SERVER_ERROR", result.errMsg ?? "Could not build PDF data.");
     return;
   }
 
-  if (!payload) {
-    sendError(res, 500, "SERVER_ERROR", "Could not build print data.");
-    return;
-  }
+  insertAuditLog({
+    userId: getUserId(req),
+    branchId: req.branch?.id ?? null,
+    action: "RECEIPT_DOWNLOADED_PDF",
+    entityType: "receipt",
+    entityId: id,
+    oldValue: null,
+    newValue: { receipt_number: result.receiptNumber ?? null },
+  });
 
-  sendSuccess(res, { print: payload });
+  sendSuccess(res, { print: result.payload });
 });
 
 router.get("/:id", (req, res) => {
@@ -709,7 +777,7 @@ router.post("/:id/refund", (req, res) => {
           reason,
           createdBy: userId,
           createdAt: nowIso(),
-          branchId: outlet.branchId,
+          branchId: rec.branchId,
         })
         .returning()
         .get();
@@ -977,6 +1045,31 @@ router.post("/:id/void", (req, res) => {
     });
 
     invalidateAnalyticsCache();
+
+    // Sprint 24 Phase 5 — fire-and-forget loyalty reversal, exactly like the stock-deduction
+    // sweep. A failure here logs but cannot un-void the receipt. The helper itself is
+    // transactional + idempotent (guards against double-runs via a VOID_REVERSAL marker).
+    setImmediate(() => {
+      const outcome = runLoyaltyReversalForVoidedReceipt(id);
+      if (outcome.ran) {
+        try {
+          insertAuditLog({
+            userId,
+            action: "LOYALTY_VOID_REVERSED",
+            entityType: "receipt",
+            entityId: id,
+            oldValue: null,
+            newValue: {
+              points_reversed: outcome.pointsReversed,
+              points_restored_from_redemption: outcome.pointsRestoredFromRedemption,
+              went_negative: outcome.wentNegative,
+            },
+          });
+        } catch (e) {
+          console.error("[receipts/void loyalty-audit]", e);
+        }
+      }
+    });
 
     sendSuccess(res, { receipt: snakeReceipt(updated.after) });
   } catch (e) {

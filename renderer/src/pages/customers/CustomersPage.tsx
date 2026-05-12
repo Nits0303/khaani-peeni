@@ -4,9 +4,12 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
 import {
   Calendar,
+  CalendarHeart,
+  Cake,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Coins,
   Filter,
   Pencil,
   Receipt,
@@ -23,12 +26,20 @@ import { Button } from "@renderer/components/ui/button";
 import { ConfirmationModal } from "@renderer/components/modals/ConfirmationModal";
 import { Input } from "@renderer/components/ui/input";
 import { Label } from "@renderer/components/ui/label";
+import { DatePicker } from "@renderer/components/ui/date-picker";
 import { Sheet, SheetContent } from "@renderer/components/ui/sheet";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@renderer/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@renderer/components/ui/tooltip";
 import { ApiError, apiDelete, apiGet, apiPost, apiPut, getApiErrorMessage } from "@renderer/lib/api";
 import type { CustomFieldDef } from "@renderer/lib/custom-fields";
 import { normalizeCustomFieldValues } from "@renderer/lib/custom-fields";
 import { formatMoney } from "@renderer/lib/format-money";
+import {
+  PHONE_VALIDATION_MESSAGE,
+  isValidPhoneOrBlank,
+  normalizePhoneDigits,
+} from "@renderer/lib/phone-validation";
+import { subscribeRealtimeEvent } from "@renderer/lib/realtime";
 import { useAuthStore } from "@renderer/stores/auth-store";
 import { useCustomersStore } from "@renderer/stores/customers-store";
 import { useSettingsStore } from "@renderer/stores/settings-store";
@@ -47,10 +58,26 @@ interface CustomerRow {
   /** Display names seen on orders for this phone (deduped); may match `name`. */
   known_names?: string[];
   loyalty_points: number;
+  /** Sprint 24 Phase 8 — lifetime cumulative; never decremented. */
+  total_points_earned?: number;
   total_spend: number;
   visit_count: number;
   last_visit: string | null;
   is_active: boolean;
+  loyalty?: { enabled: boolean };
+  /** Sprint 25 — YYYY-MM-DD birthday/anniversary (optional). */
+  birthday?: string | null;
+  anniversary?: string | null;
+}
+
+interface LoyaltyHistoryRow {
+  id: number;
+  type: "EARN" | "REDEEM" | "REVERSE";
+  points: number;
+  reference_type: string;
+  reference_id: number;
+  notes: string | null;
+  created_at: string;
 }
 
 interface ReceiptHistoryRow {
@@ -129,17 +156,11 @@ function customerNameAliases(c: Pick<CustomerRow, "name" | "known_names">): stri
   return raw.filter((n) => n.trim() && n.trim().toLowerCase() !== primary);
 }
 
-function normalizePhoneInput(s: string): string {
-  return s.trim().replace(/\s/g, "");
-}
-
-function phoneFieldValid(s: string): boolean {
-  if (!s.trim()) {
-    return true;
-  }
-  const n = normalizePhoneInput(s);
-  return n.length >= 7 && /^\+?[0-9]+$/.test(n);
-}
+/**
+ * Customer profile keeps "phone" optional — empty is allowed, but if the user
+ * types anything it must be exactly 10 digits (see `phone-validation` helper).
+ */
+const phoneFieldValid = (s: string): boolean => isValidPhoneOrBlank(s);
 
 function emailFieldValid(s: string): boolean {
   if (!s.trim()) {
@@ -178,6 +199,7 @@ export const CustomersPage = (): JSX.Element => {
   const [listBump, setListBump] = useState(0);
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState<CustomerRow[]>([]);
+  const [loyaltyMeta, setLoyaltyMeta] = useState<{ enabled: boolean } | null>(null);
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
 
@@ -191,13 +213,26 @@ export const CustomersPage = (): JSX.Element => {
   const [historyPage, setHistoryPage] = useState(1);
   const [historyTotalPages, setHistoryTotalPages] = useState(1);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [loyaltyHistory, setLoyaltyHistory] = useState<LoyaltyHistoryRow[]>([]);
+  const [loyaltyHistoryLoading, setLoyaltyHistoryLoading] = useState(false);
   const [showVoided, setShowVoided] = useState(false);
+  const [reservationHistory, setReservationHistory] = useState<
+    {
+      id: number;
+      reservation_date: string;
+      start_time: string;
+      duration_minutes: number;
+      party_size: number;
+      table_name: string | null;
+      status: string;
+    }[]
+  >([]);
+  const [reservationHistoryLoading, setReservationHistoryLoading] = useState(false);
+  const [profileTab, setProfileTab] = useState<string>("orders");
 
   const [confirmDeactivate, setConfirmDeactivate] = useState<CustomerRow | null>(null);
   const [confirmReactivate, setConfirmReactivate] = useState<CustomerRow | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<CustomerRow | null>(null);
-  const [customerCustomFields, setCustomerCustomFields] = useState<CustomFieldDef[]>([]);
-
   const fetchList = useCallback(async (): Promise<void> => {
     if (!token) {
       return;
@@ -216,8 +251,10 @@ export const CustomersPage = (): JSX.Element => {
         total_count: number;
         total_pages: number;
         page: number;
+        loyalty?: { enabled: boolean; scope: "GLOBAL" | "BRANCH" };
       }>(`/api/customers?${q.toString()}`, token);
       setRows(res.customers ?? []);
+      setLoyaltyMeta(res.loyalty ?? null);
       setTotalCount(res.total_count ?? 0);
       setTotalPages(Math.max(1, res.total_pages ?? 1));
     } catch (e) {
@@ -228,27 +265,9 @@ export const CustomersPage = (): JSX.Element => {
     }
   }, [token, debouncedSearch, statusFilter, page, listBump, showError]);
 
-  const fetchCustomerCustomFields = useCallback(async (): Promise<void> => {
-    if (!token) {
-      return;
-    }
-    try {
-      const data = await apiGet<CustomFieldDef[]>("/api/settings/custom-fields?applies_to=CUSTOMER", token);
-      setCustomerCustomFields(Array.isArray(data) ? data : []);
-    } catch {
-      setCustomerCustomFields([]);
-    }
-  }, [token]);
-
   useEffect(() => {
     void fetchList();
   }, [fetchList]);
-
-  useEffect(() => {
-    if (addOpen || editCustomer) {
-      void fetchCustomerCustomFields();
-    }
-  }, [addOpen, editCustomer, fetchCustomerCustomFields]);
 
   useEffect(() => {
     setPage(1);
@@ -267,6 +286,9 @@ export const CustomersPage = (): JSX.Element => {
     setDetailId(null);
     setDetailCustomer(null);
     setHistoryRows([]);
+    setLoyaltyHistory([]);
+    setReservationHistory([]);
+    setProfileTab("orders");
     setSelectedCustomerIdStore(null);
   };
 
@@ -324,6 +346,66 @@ export const CustomersPage = (): JSX.Element => {
       void loadHistory();
     }
   }, [detailOpen, detailId, loadHistory]);
+
+  const loadLoyaltyHistory = useCallback(async (): Promise<void> => {
+    if (!token || detailId == null) {
+      return;
+    }
+    setLoyaltyHistoryLoading(true);
+    try {
+      const res = await apiGet<{
+        enabled: boolean;
+        transactions: LoyaltyHistoryRow[];
+      }>(`/api/loyalty/customer/${detailId}/history?limit=10`, token);
+      setLoyaltyHistory(res.transactions ?? []);
+    } catch {
+      setLoyaltyHistory([]);
+    } finally {
+      setLoyaltyHistoryLoading(false);
+    }
+  }, [token, detailId]);
+
+  useEffect(() => {
+    if (detailOpen && detailId != null) {
+      void loadLoyaltyHistory();
+    }
+  }, [detailOpen, detailId, loadLoyaltyHistory]);
+
+  const loadReservationHistory = useCallback(async (): Promise<void> => {
+    if (!token || detailId == null) return;
+    setReservationHistoryLoading(true);
+    try {
+      const res = await apiGet<{
+        reservations: typeof reservationHistory;
+      }>(`/api/reservations/customer/${detailId}`, token);
+      setReservationHistory(res.reservations ?? []);
+    } catch {
+      setReservationHistory([]);
+    } finally {
+      setReservationHistoryLoading(false);
+    }
+  }, [token, detailId]);
+
+  useEffect(() => {
+    if (detailOpen && detailId != null) {
+      void loadReservationHistory();
+    }
+  }, [detailOpen, detailId, loadReservationHistory]);
+
+  useEffect(() => {
+    const off = subscribeRealtimeEvent("LOYALTY_POINTS_UPDATED", (payload: unknown) => {
+      const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+      const customerId = Number(p?.customer_id);
+      const newBalance = Number(p?.new_balance);
+      if (!Number.isInteger(customerId) || !Number.isInteger(newBalance)) return;
+      setRows((prev) => prev.map((c) => (c.id === customerId ? { ...c, loyalty_points: newBalance } : c)));
+      setDetailCustomer((c) => (c?.id === customerId ? { ...c, loyalty_points: newBalance } : c));
+      if (detailId === customerId) {
+        void loadLoyaltyHistory();
+      }
+    });
+    return off;
+  }, [detailId, loadLoyaltyHistory]);
 
   const upsertRowInList = (c: CustomerRow): void => {
     setRows((prev) => {
@@ -495,14 +577,15 @@ export const CustomersPage = (): JSX.Element => {
                         </td>
                         <td className="px-4 py-3 text-fg-muted">{formatRelativeLastVisit(c.last_visit)}</td>
                         <td className="px-4 py-3">
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span className="cursor-help text-fg-muted">
-                                {c.loyalty_points} <span className="text-xs">pts</span>
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent>Loyalty redemption coming in a future version.</TooltipContent>
-                          </Tooltip>
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1",
+                              loyaltyMeta?.enabled === false ? "text-fg-muted" : "text-fg-white"
+                            )}
+                          >
+                            <Coins className="h-3.5 w-3.5 text-accent" aria-hidden />
+                            {c.loyalty_points} <span className="text-xs text-fg-muted">pts</span>
+                          </span>
                         </td>
                         <td className="px-4 py-3">
                           {c.is_active ? (
@@ -605,7 +688,7 @@ export const CustomersPage = (): JSX.Element => {
         <CustomerFormModal
           mode="add"
           token={token}
-          customFieldDefs={customerCustomFields}
+          customFieldDefs={[]}
           onClose={() => setAddOpen(false)}
           onCreated={() => {
             setAddOpen(false);
@@ -621,7 +704,7 @@ export const CustomersPage = (): JSX.Element => {
         <CustomerFormModal
           mode="edit"
           token={token}
-          customFieldDefs={customerCustomFields}
+          customFieldDefs={[]}
           initial={editCustomer}
           onClose={() => setEditCustomer(null)}
           onSaved={(c) => {
@@ -673,6 +756,22 @@ export const CustomersPage = (): JSX.Element => {
                         <span className="font-medium text-fg-white/80">Also known as: </span>
                         {customerNameAliases(detailCustomer).join(", ")}
                       </p>
+                    ) : null}
+                    {(detailCustomer.birthday || detailCustomer.anniversary) ? (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {detailCustomer.birthday ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-fg-yellow/15 px-2 py-0.5 text-xs text-fg-yellow">
+                            <Cake className="h-3 w-3" />
+                            {formatDetailDate(detailCustomer.birthday)}
+                          </span>
+                        ) : null}
+                        {detailCustomer.anniversary ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-fg-blue/15 px-2 py-0.5 text-xs text-fg-blue">
+                            <CalendarHeart className="h-3 w-3" />
+                            {formatDetailDate(detailCustomer.anniversary)}
+                          </span>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
                 </div>
@@ -742,9 +841,18 @@ export const CustomersPage = (): JSX.Element => {
                   <p className="text-xs text-fg-muted">Visits</p>
                 </div>
                 <div className="rounded-lg border border-bg-modal bg-bg-card p-3">
-                  <Star className="h-5 w-5 text-fg-yellow" aria-hidden />
-                  <p className="mt-2 text-lg font-semibold text-fg-white">{detailCustomer.loyalty_points}</p>
-                  <p className="text-xs text-fg-muted">Redemption coming soon</p>
+                  <Star className="h-5 w-5 text-accent" aria-hidden />
+                  <p
+                    className={cn(
+                      "mt-2 text-lg font-semibold",
+                      detailCustomer.loyalty?.enabled === false ? "text-fg-muted" : "text-accent"
+                    )}
+                  >
+                    {detailCustomer.loyalty_points} <span className="text-xs font-normal text-fg-muted">pts</span>
+                  </p>
+                  <p className="text-xs text-fg-muted">
+                    {detailCustomer.loyalty?.enabled === false ? "Saved balance (programme disabled)" : "Redeemable balance"}
+                  </p>
                 </div>
                 <div className="rounded-lg border border-bg-modal bg-bg-card p-3">
                   <Clock className="h-5 w-5 text-fg-green" aria-hidden />
@@ -753,93 +861,204 @@ export const CustomersPage = (): JSX.Element => {
                 </div>
               </div>
 
-              <div>
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-fg-yellow">Order History</h4>
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-fg-muted">
-                    <input
-                      type="checkbox"
-                      checked={showVoided}
-                      onChange={(e) => {
-                        setShowVoided(e.target.checked);
-                        setHistoryPage(1);
-                      }}
-                    />
-                    Show voided
-                  </label>
-                </div>
-                {historyLoading ? (
-                  <p className="text-sm text-fg-muted">Loading history…</p>
-                ) : historyRows.length === 0 ? (
-                  <div className="flex flex-col items-center gap-2 py-10 text-center">
-                    <Receipt className="h-10 w-10 text-fg-muted opacity-50" aria-hidden />
-                    <p className="text-sm text-fg-muted">No order history yet.</p>
+              <Tabs value={profileTab} onValueChange={setProfileTab}>
+                <TabsList className="grid w-full grid-cols-3">
+                  <TabsTrigger value="orders">Order History</TabsTrigger>
+                  <TabsTrigger value="reservations">Reservation History</TabsTrigger>
+                  <TabsTrigger value="loyalty">Loyalty History</TabsTrigger>
+                </TabsList>
+
+                <TabsContent value="orders">
+                  <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-fg-muted">
+                      <input
+                        type="checkbox"
+                        checked={showVoided}
+                        onChange={(e) => {
+                          setShowVoided(e.target.checked);
+                          setHistoryPage(1);
+                        }}
+                      />
+                      Show voided
+                    </label>
                   </div>
-                ) : (
-                  <>
-                    <div className="space-y-2">
-                      {historyRows.map((r) => (
-                        <div
-                          key={r.id}
-                          className="flex flex-wrap items-center gap-2 rounded-lg border border-bg-modal bg-bg-page px-3 py-2 text-sm"
-                        >
-                          <button
-                            type="button"
-                            className="font-medium text-accent hover:underline"
-                            onClick={() => navigate(`/receipts?receipt_id=${r.id}`)}
-                          >
-                            {r.receipt_number}
-                          </button>
-                          {r.status === "VOID" ? (
-                            <span className="rounded bg-fg-red/20 px-1.5 py-0.5 text-xs text-fg-red">VOID</span>
-                          ) : null}
-                          <span className="text-fg-muted">{formatBilledRow(r.billed_at)}</span>
-                          <span className={cn("rounded px-1.5 py-0.5 text-xs", orderTypeClass(r.order_type))}>
-                            {r.order_type.replace("_", " ")}
-                          </span>
-                          <span
-                            className={cn(
-                              "rounded px-1.5 py-0.5 text-xs",
-                              r.payment_status === "PAID" ? "bg-fg-green/20 text-fg-green" : "bg-fg-red/20 text-fg-red"
-                            )}
-                          >
-                            {r.payment_status.replace("_", " ")}
-                          </span>
-                          <span className="text-fg-muted">{r.payment_mode_name ?? "—"}</span>
-                          <span className="ml-auto font-medium text-fg-white">
-                            {formatMoney(currencySymbol, r.total_amount)}
-                          </span>
-                        </div>
-                      ))}
+                  {historyLoading ? (
+                    <p className="text-sm text-fg-muted">Loading history…</p>
+                  ) : historyRows.length === 0 ? (
+                    <div className="flex flex-col items-center gap-2 py-10 text-center">
+                      <Receipt className="h-10 w-10 text-fg-muted opacity-50" aria-hidden />
+                      <p className="text-sm text-fg-muted">No order history yet.</p>
                     </div>
-                    {historyTotalPages > 1 ? (
-                      <div className="mt-3 flex items-center justify-center gap-2">
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={historyPage <= 1}
-                          onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
-                        >
-                          Previous
-                        </Button>
-                        <span className="text-xs text-fg-muted">
-                          {historyPage} / {historyTotalPages}
-                        </span>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={historyPage >= historyTotalPages}
-                          onClick={() => setHistoryPage((p) => Math.min(historyTotalPages, p + 1))}
-                        >
-                          Next
-                        </Button>
+                  ) : (
+                    <>
+                      <div className="space-y-2">
+                        {historyRows.map((r) => (
+                          <div
+                            key={r.id}
+                            className="flex flex-wrap items-center gap-2 rounded-lg border border-bg-modal bg-bg-page px-3 py-2 text-sm"
+                          >
+                            <button
+                              type="button"
+                              className="font-medium text-accent hover:underline"
+                              onClick={() => navigate(`/receipts?receipt_id=${r.id}`)}
+                            >
+                              {r.receipt_number}
+                            </button>
+                            {r.status === "VOID" ? (
+                              <span className="rounded bg-fg-red/20 px-1.5 py-0.5 text-xs text-fg-red">VOID</span>
+                            ) : null}
+                            <span className="text-fg-muted">{formatBilledRow(r.billed_at)}</span>
+                            <span className={cn("rounded px-1.5 py-0.5 text-xs", orderTypeClass(r.order_type))}>
+                              {r.order_type.replace("_", " ")}
+                            </span>
+                            <span
+                              className={cn(
+                                "rounded px-1.5 py-0.5 text-xs",
+                                r.payment_status === "PAID" ? "bg-fg-green/20 text-fg-green" : "bg-fg-red/20 text-fg-red"
+                              )}
+                            >
+                              {r.payment_status.replace("_", " ")}
+                            </span>
+                            <span className="text-fg-muted">{r.payment_mode_name ?? "—"}</span>
+                            <span className="ml-auto font-medium text-fg-white">
+                              {formatMoney(currencySymbol, r.total_amount)}
+                            </span>
+                          </div>
+                        ))}
                       </div>
-                    ) : null}
-                  </>
-                )}
-              </div>
+                      {historyTotalPages > 1 ? (
+                        <div className="mt-3 flex items-center justify-center gap-2">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={historyPage <= 1}
+                            onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                          >
+                            Previous
+                          </Button>
+                          <span className="text-xs text-fg-muted">
+                            {historyPage} / {historyTotalPages}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={historyPage >= historyTotalPages}
+                            onClick={() => setHistoryPage((p) => Math.min(historyTotalPages, p + 1))}
+                          >
+                            Next
+                          </Button>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                </TabsContent>
+
+                <TabsContent value="reservations">
+                  {reservationHistoryLoading ? (
+                    <p className="text-sm text-fg-muted">Loading reservations…</p>
+                  ) : reservationHistory.length === 0 ? (
+                    <div className="flex flex-col items-center gap-2 py-10 text-center">
+                      <Calendar className="h-10 w-10 text-fg-muted opacity-50" aria-hidden />
+                      <p className="text-sm text-fg-muted">No reservations yet.</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {reservationHistory.map((r) => {
+                        const statusClass =
+                          r.status === "CONFIRMED" || r.status === "ARRIVED" || r.status === "COMPLETED"
+                            ? "bg-fg-green/20 text-fg-green"
+                            : r.status === "CANCELLED" || r.status === "NO_SHOW"
+                              ? "bg-fg-red/20 text-fg-red"
+                              : "bg-fg-yellow/20 text-fg-yellow";
+                        return (
+                          <div
+                            key={r.id}
+                            className="flex flex-wrap items-center gap-2 rounded-lg border border-bg-modal bg-bg-page px-3 py-2 text-sm"
+                          >
+                            <span className="font-medium text-fg-white">
+                              {formatDetailDate(r.reservation_date)}
+                            </span>
+                            <span className="text-fg-muted">{r.start_time}</span>
+                            <span className="text-fg-muted">· {r.duration_minutes}m</span>
+                            <span className="text-fg-muted">· {r.party_size} pax</span>
+                            {r.table_name ? (
+                              <span className="text-fg-muted">· {r.table_name}</span>
+                            ) : null}
+                            <span className={cn("ml-auto rounded px-1.5 py-0.5 text-xs", statusClass)}>
+                              {r.status.replace("_", " ")}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </TabsContent>
+
+                <TabsContent value="loyalty">
+                  <div className="rounded-lg border border-bg-modal bg-bg-card p-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p
+                          className={cn(
+                            "text-2xl font-bold",
+                            detailCustomer.loyalty?.enabled === false ? "text-fg-muted" : "text-accent"
+                          )}
+                        >
+                          {detailCustomer.loyalty_points} <span className="text-sm font-normal text-fg-muted">pts</span>
+                        </p>
+                        {detailCustomer.loyalty?.enabled === false ? (
+                          <p className="mt-1 text-xs text-fg-muted">
+                            Loyalty programme is disabled now, but past activity is still shown below.
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="mt-3 space-y-2">
+                      {loyaltyHistoryLoading ? (
+                        <p className="text-sm text-fg-muted">Loading loyalty history…</p>
+                      ) : loyaltyHistory.length === 0 ? (
+                        <p className="text-sm text-fg-muted">No loyalty point activity yet.</p>
+                      ) : (
+                        loyaltyHistory.map((tx) => {
+                            const sign = tx.type === "EARN" ? "+" : "−";
+                            const badgeClass =
+                              tx.type === "EARN"
+                                ? "bg-fg-green/20 text-fg-green"
+                                : tx.type === "REDEEM"
+                                  ? "bg-fg-yellow/20 text-fg-yellow"
+                                  : "bg-bg-modal text-fg-muted";
+                            return (
+                              <div
+                                key={tx.id}
+                                className="flex flex-wrap items-center gap-2 rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm"
+                              >
+                                <span className="text-fg-muted">{formatBilledRow(tx.created_at)}</span>
+                                <span className={cn("rounded px-1.5 py-0.5 text-xs font-semibold", badgeClass)}>
+                                  {tx.type}
+                                </span>
+                                <span className={tx.type === "EARN" ? "text-fg-green" : "text-fg-yellow"}>
+                                  {sign}
+                                  {tx.points} pts
+                                </span>
+                                {tx.reference_type === "RECEIPT" ? (
+                                  <button
+                                    type="button"
+                                    className="ml-auto text-accent hover:underline"
+                                    onClick={() => navigate(`/receipts?receipt_id=${tx.reference_id}`)}
+                                  >
+                                    Receipt #{tx.reference_id}
+                                  </button>
+                                ) : null}
+                              </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </TabsContent>
+              </Tabs>
             </div>
           )}
         </SheetContent>
@@ -948,6 +1167,8 @@ function CustomerFormModal({
   const [phone, setPhone] = useState(initial?.phone ?? "");
   const [email, setEmail] = useState(initial?.email ?? "");
   const [address, setAddress] = useState(initial?.address ?? "");
+  const [birthday, setBirthday] = useState(initial?.birthday ?? "");
+  const [anniversary, setAnniversary] = useState(initial?.anniversary ?? "");
   const [phoneWarn, setPhoneWarn] = useState<string | null>(null);
   const [emailWarn, setEmailWarn] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -958,6 +1179,8 @@ function CustomerFormModal({
     setPhone(initial?.phone ?? "");
     setEmail(initial?.email ?? "");
     setAddress(initial?.address ?? "");
+    setBirthday(initial?.birthday ?? "");
+    setAnniversary(initial?.anniversary ?? "");
     setPhoneWarn(null);
     setEmailWarn(null);
     setCustomValues(initial?.custom_fields ?? {});
@@ -973,7 +1196,7 @@ function CustomerFormModal({
       setPhoneWarn(null);
       return;
     }
-    const q = normalizePhoneInput(debouncedPhone);
+    const q = normalizePhoneDigits(debouncedPhone);
     let cancelled = false;
     void (async () => {
       try {
@@ -1052,9 +1275,11 @@ function CustomerFormModal({
     try {
       const body: Record<string, unknown> = {
         name: name.trim(),
-        phone: phone.trim() ? normalizePhoneInput(phone) : null,
+        phone: phone.trim() ? normalizePhoneDigits(phone) : null,
         email: email.trim() ? email.trim().toLowerCase() : null,
         address: address.trim() || null,
+        birthday: birthday.trim() || null,
+        anniversary: anniversary.trim() || null,
         custom_fields: normalizeCustomFieldValues(customFieldDefs, customValues),
       };
       if (mode === "add") {
@@ -1093,12 +1318,14 @@ function CustomerFormModal({
               <Label className="text-fg-muted">Phone Number</Label>
               <Input
                 className={cn("mt-1", phone.trim() && !phoneOk && "border-fg-red/60")}
-                placeholder="Phone number (used for quick lookup at billing)."
+                placeholder="10-digit phone number (used for quick lookup at billing)."
                 value={phone}
+                inputMode="numeric"
+                maxLength={15}
                 onChange={(e) => setPhone(e.target.value)}
               />
               {phone.trim() && !phoneOk ? (
-                <p className="mt-1 text-xs text-fg-red">Enter at least 7 digits; optional leading +.</p>
+                <p className="mt-1 text-xs text-fg-red">{PHONE_VALIDATION_MESSAGE}</p>
               ) : null}
               {phoneWarn ? <p className="mt-1 text-xs text-fg-yellow">{phoneWarn}</p> : null}
             </div>
@@ -1121,6 +1348,35 @@ function CustomerFormModal({
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
               />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="text-fg-muted">Birthday (optional)</Label>
+                <div className="mt-1">
+                  <DatePicker
+                    value={birthday}
+                    onChange={setBirthday}
+                    max={new Date().toISOString().slice(0, 10)}
+                    placeholder="Select birthday"
+                    clearable
+                    startMonth={new Date(new Date().getFullYear() - 100, 0, 1)}
+                    endMonth={new Date(new Date().getFullYear(), 11, 1)}
+                  />
+                </div>
+              </div>
+              <div>
+                <Label className="text-fg-muted">Anniversary (optional)</Label>
+                <div className="mt-1">
+                  <DatePicker
+                    value={anniversary}
+                    onChange={setAnniversary}
+                    placeholder="Select anniversary"
+                    clearable
+                    startMonth={new Date(new Date().getFullYear() - 80, 0, 1)}
+                    endMonth={new Date(new Date().getFullYear(), 11, 1)}
+                  />
+                </div>
+              </div>
             </div>
             {customFieldDefs.length > 0 ? (
               <div className="space-y-2 rounded border border-bg-modal/70 p-3">

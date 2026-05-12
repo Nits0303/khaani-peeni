@@ -1,23 +1,22 @@
 import { Router } from "express";
-import { and, asc, eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { getDb } from "../db";
-import { customFields, outletConfig } from "../db/schema";
+import { outletConfig } from "../db/schema";
 import { insertAuditLog } from "../lib/audit-log";
 import { toDisplayName } from "../lib/display-name";
 import { sendError, sendSuccess } from "../lib/api-response";
 import { checkPermission } from "../lib/permissions";
 import { attachBillingSettingsRoutes } from "./settings-billing";
+import { attachLoyaltyConfigRoutes } from "./settings-loyalty-v2";
 
 const router = Router();
 
 attachBillingSettingsRoutes(router);
+attachLoyaltyConfigRoutes(router);
 
 const BUSINESS_TYPES = new Set(["DINE_IN", "QSR", "CLOUD_KITCHEN"]);
 const TAX_MODES = new Set(["EXCLUSIVE", "INCLUSIVE"]);
 const TAX_CALC_MODES = new Set(["ON_DISCOUNTED", "ON_ORIGINAL"]);
-const FIELD_TYPES = new Set(["TEXT", "NUMBER", "DATE", "BOOLEAN"]);
-const FIELD_APPLIES_TO = new Set(["ORDER", "CUSTOMER"]);
-
 type OutletRow = typeof outletConfig.$inferSelect;
 
 /** Parse comma-separated outlet types from DB (same format as setup wizard). */
@@ -260,224 +259,6 @@ router.put("/outlet", (req, res) => {
   });
 
   sendSuccess(res, serializeOutlet(updated));
-});
-
-router.get("/custom-fields", (req, res) => {
-  const perms = req.auth?.permissions ?? [];
-  if (!perms.includes("ACCESS_SETTINGS") && !perms.includes("CAN_CREATE_ORDER")) {
-    sendError(res, 403, "FORBIDDEN", "You do not have permission to perform this action.");
-    return;
-  }
-  try {
-    const appliesToRaw =
-      typeof req.query.applies_to === "string" ? req.query.applies_to.trim().toUpperCase() : null;
-    const includeInactive =
-      req.query.include_inactive === "1" || req.query.include_inactive === "true";
-    if (appliesToRaw && !FIELD_APPLIES_TO.has(appliesToRaw)) {
-      sendError(res, 400, "VALIDATION_ERROR", "Invalid applies_to.");
-      return;
-    }
-    const db = getDb();
-    const base = db.select().from(customFields);
-    const whereExpr = appliesToRaw
-      ? includeInactive
-        ? eq(customFields.appliesTo, appliesToRaw)
-        : and(eq(customFields.appliesTo, appliesToRaw), eq(customFields.isActive, 1))
-      : includeInactive
-        ? null
-        : eq(customFields.isActive, 1);
-    const rows = (whereExpr ? base.where(whereExpr) : base)
-      .orderBy(asc(customFields.appliesTo), asc(customFields.fieldName), asc(customFields.id))
-      .all();
-    sendSuccess(
-      res,
-      rows.map((r) => ({
-        id: r.id,
-        field_name: r.fieldName,
-        field_type: r.fieldType,
-        applies_to: r.appliesTo,
-        is_required: r.isRequired,
-        is_active: r.isActive,
-        created_at: r.createdAt,
-      }))
-    );
-  } catch (e) {
-    console.error("[custom-fields/list]", e);
-    sendError(res, 500, "SERVER_ERROR", "Something went wrong. Please try again.");
-  }
-});
-
-router.post("/custom-fields", (req, res) => {
-  if (!checkPermission(req, res, "CAN_CONFIGURE_SETTINGS")) {
-    return;
-  }
-  try {
-    const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
-    const fieldName = typeof body.field_name === "string" ? body.field_name.trim() : "";
-    const fieldType = typeof body.field_type === "string" ? body.field_type.trim().toUpperCase() : "";
-    const appliesTo = typeof body.applies_to === "string" ? body.applies_to.trim().toUpperCase() : "";
-    const isRequired = body.is_required ? 1 : 0;
-    const isActive = body.is_active === undefined ? 1 : body.is_active ? 1 : 0;
-    if (!fieldName || !FIELD_TYPES.has(fieldType) || !FIELD_APPLIES_TO.has(appliesTo)) {
-      sendError(res, 400, "VALIDATION_ERROR", "field_name, field_type, applies_to are required.");
-      return;
-    }
-    const db = getDb();
-    const ins = db
-      .insert(customFields)
-      .values({ fieldName, fieldType, appliesTo, isRequired, isActive })
-      .run();
-    const id = Number(ins.lastInsertRowid);
-    const row = db.select().from(customFields).where(eq(customFields.id, id)).get();
-    if (!row) {
-      sendError(res, 500, "CREATE_FAILED", "Could not create field.");
-      return;
-    }
-    const userId = req.auth?.sub ? Number.parseInt(req.auth.sub, 10) : null;
-    insertAuditLog({
-      userId: Number.isFinite(userId) ? userId : null,
-      action: "CUSTOM_FIELD_CREATED",
-      entityType: "custom_field",
-      entityId: id,
-      oldValue: null,
-      newValue: row,
-    });
-    sendSuccess(res, {
-      id: row.id,
-      field_name: row.fieldName,
-      field_type: row.fieldType,
-      applies_to: row.appliesTo,
-      is_required: row.isRequired,
-      is_active: row.isActive,
-      created_at: row.createdAt,
-    });
-  } catch (e) {
-    console.error("[custom-fields/create]", e);
-    sendError(res, 500, "SERVER_ERROR", "Something went wrong. Please try again.");
-  }
-});
-
-router.put("/custom-fields/:id", (req, res) => {
-  if (!checkPermission(req, res, "CAN_CONFIGURE_SETTINGS")) {
-    return;
-  }
-  try {
-    const id = Number.parseInt(req.params.id, 10);
-    if (!Number.isInteger(id)) {
-      sendError(res, 400, "INVALID_ID", "Invalid id.");
-      return;
-    }
-    const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
-    const db = getDb();
-    const current = db.select().from(customFields).where(eq(customFields.id, id)).get();
-    if (!current) {
-      sendError(res, 404, "NOT_FOUND", "Custom field not found.");
-      return;
-    }
-    const patch: Partial<typeof customFields.$inferInsert> = {};
-    if (typeof body.field_name === "string") {
-      const n = body.field_name.trim();
-      if (!n) {
-        sendError(res, 400, "VALIDATION_ERROR", "field_name cannot be empty.");
-        return;
-      }
-      patch.fieldName = n;
-    }
-    if (typeof body.field_type === "string") {
-      const t = body.field_type.trim().toUpperCase();
-      if (!FIELD_TYPES.has(t)) {
-        sendError(res, 400, "VALIDATION_ERROR", "Invalid field_type.");
-        return;
-      }
-      patch.fieldType = t;
-    }
-    if (typeof body.applies_to === "string") {
-      const a = body.applies_to.trim().toUpperCase();
-      if (!FIELD_APPLIES_TO.has(a)) {
-        sendError(res, 400, "VALIDATION_ERROR", "Invalid applies_to.");
-        return;
-      }
-      patch.appliesTo = a;
-    }
-    if (body.is_required !== undefined) {
-      patch.isRequired = body.is_required ? 1 : 0;
-    }
-    if (body.is_active !== undefined) {
-      patch.isActive = body.is_active ? 1 : 0;
-    }
-    if (Object.keys(patch).length === 0) {
-      sendSuccess(res, {
-        id: current.id,
-        field_name: current.fieldName,
-        field_type: current.fieldType,
-        applies_to: current.appliesTo,
-        is_required: current.isRequired,
-        is_active: current.isActive,
-        created_at: current.createdAt,
-      });
-      return;
-    }
-    db.update(customFields).set(patch).where(eq(customFields.id, id)).run();
-    const updated = db.select().from(customFields).where(eq(customFields.id, id)).get();
-    if (!updated) {
-      sendError(res, 500, "UPDATE_FAILED", "Could not reload custom field.");
-      return;
-    }
-    const userId = req.auth?.sub ? Number.parseInt(req.auth.sub, 10) : null;
-    insertAuditLog({
-      userId: Number.isFinite(userId) ? userId : null,
-      action: "CUSTOM_FIELD_UPDATED",
-      entityType: "custom_field",
-      entityId: id,
-      oldValue: current,
-      newValue: updated,
-    });
-    sendSuccess(res, {
-      id: updated.id,
-      field_name: updated.fieldName,
-      field_type: updated.fieldType,
-      applies_to: updated.appliesTo,
-      is_required: updated.isRequired,
-      is_active: updated.isActive,
-      created_at: updated.createdAt,
-    });
-  } catch (e) {
-    console.error("[custom-fields/update]", e);
-    sendError(res, 500, "SERVER_ERROR", "Something went wrong. Please try again.");
-  }
-});
-
-router.delete("/custom-fields/:id", (req, res) => {
-  if (!checkPermission(req, res, "CAN_CONFIGURE_SETTINGS")) {
-    return;
-  }
-  try {
-    const id = Number.parseInt(req.params.id, 10);
-    if (!Number.isInteger(id)) {
-      sendError(res, 400, "INVALID_ID", "Invalid id.");
-      return;
-    }
-    const db = getDb();
-    const current = db.select().from(customFields).where(eq(customFields.id, id)).get();
-    if (!current) {
-      sendError(res, 404, "NOT_FOUND", "Custom field not found.");
-      return;
-    }
-    db.delete(customFields).where(eq(customFields.id, id)).run();
-    const userId = req.auth?.sub ? Number.parseInt(req.auth.sub, 10) : null;
-    insertAuditLog({
-      userId: Number.isFinite(userId) ? userId : null,
-      action: "CUSTOM_FIELD_DELETED",
-      entityType: "custom_field",
-      entityId: id,
-      oldValue: current,
-      newValue: null,
-    });
-    sendSuccess(res, { ok: true });
-  } catch (e) {
-    console.error("[custom-fields/delete]", e);
-    sendError(res, 500, "SERVER_ERROR", "Something went wrong. Please try again.");
-  }
 });
 
 export const settingsRouter = router;

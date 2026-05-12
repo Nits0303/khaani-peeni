@@ -2,14 +2,18 @@ import { eq } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { customers, schema } from "../db/schema";
 import { toDisplayName } from "./display-name";
+import { isValidPhone, normalizePhoneDigits } from "./phone-validation";
 
 type Db = BetterSQLite3Database<typeof schema>;
 
-/** Trim and remove internal spaces (same as customers routes). */
-export const normalizeOrderPhone = (raw: string): string => raw.trim().replace(/\s/g, "");
+/**
+ * Strip non-digits — must mirror the app-wide rule defined in
+ * `lib/phone-validation`. A 10-digit normalised form is what we store and
+ * compare with everywhere else.
+ */
+export const normalizeOrderPhone = (raw: string): string => normalizePhoneDigits(raw);
 
-export const isValidOrderPhone = (normalized: string): boolean =>
-  normalized.length >= 7 && /^\+?[0-9]+$/.test(normalized);
+export const isValidOrderPhone = (normalized: string): boolean => isValidPhone(normalized);
 
 export function parseKnownNamesJson(raw: string | null | undefined): string[] {
   if (raw == null || !String(raw).trim()) {

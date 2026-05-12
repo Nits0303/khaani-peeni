@@ -6,6 +6,7 @@ export const syncEvents = sqliteTable(
   "sync_events",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    branchId: text("branch_id"),
     eventId: text("event_id").notNull().unique(),
     eventType: text("event_type").notNull(),
     payload: text("payload").notNull(),

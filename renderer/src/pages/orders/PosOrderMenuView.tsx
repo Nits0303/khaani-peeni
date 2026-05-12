@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check } from "lucide-react";
+import { ArrowLeft, Check, Tag } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { PosOrderPanel } from "@renderer/components/orders/PosOrderPanel";
 import { ApiError, apiGet } from "@renderer/lib/api";
 import { formatMoney } from "@renderer/lib/format-money";
+import { formatTableLabel } from "@renderer/lib/format-table-name";
 import { subscribeRealtimeEvent } from "@renderer/lib/realtime";
 import { cn } from "@renderer/lib/utils";
 import { useAuthStore } from "@renderer/stores/auth-store";
@@ -45,6 +46,10 @@ export const PosOrderMenuView = ({
 
   const [posData, setPosData] = useState<PosDataResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [promoEligibleItems, setPromoEligibleItems] = useState<{ allItems: boolean; ids: Set<number> }>({
+    allItems: false,
+    ids: new Set(),
+  });
   const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounced(search, 300);
@@ -57,6 +62,7 @@ export const PosOrderMenuView = ({
 
   const tabScrollRef = useRef<HTMLDivElement>(null);
   const [tabFade, setTabFade] = useState({ left: false, right: false });
+  const itemsGridRef = useRef<HTMLDivElement>(null);
 
   const loadPos = useCallback(async (): Promise<void> => {
     if (!token) {
@@ -81,6 +87,49 @@ export const PosOrderMenuView = ({
     });
     return off;
   }, [loadPos]);
+
+  const orderTypeForPromo = posContext?.orderType ?? null;
+  useEffect(() => {
+    if (!token) return;
+    let alive = true;
+    interface PromoListItem {
+      id: number;
+      applies_to: "ALL" | "CATEGORY" | "SPECIFIC";
+      eligible_item_ids: number[] | null;
+    }
+    const load = async (): Promise<void> => {
+      try {
+        const qs = orderTypeForPromo ? `?service_mode=${encodeURIComponent(orderTypeForPromo)}` : "";
+        const res = await apiGet<{ promos: PromoListItem[] }>(`/api/promos/eligible${qs}`, token);
+        if (!alive) return;
+        let allItems = false;
+        const ids = new Set<number>();
+        for (const p of res.promos ?? []) {
+          if (p.applies_to === "ALL" || p.eligible_item_ids == null) {
+            allItems = true;
+          } else {
+            for (const id of p.eligible_item_ids) ids.add(id);
+          }
+        }
+        setPromoEligibleItems({ allItems, ids });
+      } catch {
+        if (alive) setPromoEligibleItems({ allItems: false, ids: new Set() });
+      }
+    };
+    void load();
+    // Poll once per minute so the indicator picks up time-window transitions without
+    // requiring the cashier to leave and re-enter the POS view.
+    const t = window.setInterval(() => void load(), 60_000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, [token, orderTypeForPromo]);
+
+  const isPromoEligible = useCallback(
+    (itemId: number): boolean => promoEligibleItems.allItems || promoEligibleItems.ids.has(itemId),
+    [promoEligibleItems]
+  );
 
   useEffect(() => {
     setPosMenuSidebarIconsOnly(true);
@@ -115,7 +164,11 @@ export const PosOrderMenuView = ({
       return "";
     }
     if (posContext.orderType === "DINE_IN") {
-      return posContext.tableName ? `Table ${posContext.tableName}` : "Dine-in";
+      return formatTableLabel(posContext.tableName);
+    }
+    if (posContext.orderType === "BANQUET") {
+      const n = posContext.customerName?.trim();
+      return n ? `Banquet — ${n}` : "Banquet";
     }
     if (posContext.orderType === "DELIVERY") {
       const n = posContext.customerName?.trim() || "Customer";
@@ -174,13 +227,35 @@ export const PosOrderMenuView = ({
     setModifierQty(init);
   };
 
-  const collapseIfExpanded = (): void => {
+  const collapseIfExpanded = useCallback((): void => {
     setExpandedItemKey(null);
     setSelectedVariantId(null);
     setItemQty(1);
     setModifierQty({});
     setVariantError(false);
-  };
+  }, []);
+
+  // Collapse the currently-expanded card when the user clicks anywhere outside the
+  // menu grid (e.g. on the right-side order panel, the search box, or empty space).
+  // The toggle button on a card already handles re-clicks via the per-card onToggle.
+  useEffect(() => {
+    if (expandedItemKey === null) {
+      return;
+    }
+    const onPointerDown = (event: PointerEvent): void => {
+      const grid = itemsGridRef.current;
+      if (!grid) {
+        return;
+      }
+      const target = event.target;
+      if (target instanceof Node && grid.contains(target)) {
+        return;
+      }
+      collapseIfExpanded();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [expandedItemKey, collapseIfExpanded]);
 
   const onAddItem = (item: PosItem): void => {
     if (!posContext || !token) {
@@ -314,9 +389,9 @@ export const PosOrderMenuView = ({
               />
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div ref={itemsGridRef} className="min-h-0 flex-1 overflow-y-auto p-4">
               {searchActive ? (
-                <div className="grid grid-cols-3 gap-3 min-[1400px]:grid-cols-4">
+                <div className="grid auto-rows-min grid-cols-3 items-start gap-3 min-[1400px]:grid-cols-4">
                   {searchResults.map(({ categoryName, item }) => {
                     const key = itemExpandKey(item);
                     const exp = expandedItemKey === key;
@@ -328,6 +403,7 @@ export const PosOrderMenuView = ({
                         flash={flashKey === key}
                         currencySymbol={currencySymbol}
                         categoryName={categoryName}
+                        promoEligible={isPromoEligible(item.id)}
                         selectedVariantId={selectedVariantId}
                         itemQty={itemQty}
                         variantError={variantError}
@@ -347,7 +423,7 @@ export const PosOrderMenuView = ({
                   })}
                 </div>
               ) : (
-                <div className="grid grid-cols-3 gap-3 min-[1400px]:grid-cols-4">
+                <div className="grid auto-rows-min grid-cols-3 items-start gap-3 min-[1400px]:grid-cols-4">
                   {(selectedCategory?.items ?? []).map((item) => {
                     const key = itemExpandKey(item);
                     const exp = expandedItemKey === key;
@@ -358,6 +434,7 @@ export const PosOrderMenuView = ({
                         expanded={exp}
                         flash={flashKey === key}
                         currencySymbol={currencySymbol}
+                        promoEligible={isPromoEligible(item.id)}
                         selectedVariantId={selectedVariantId}
                         itemQty={itemQty}
                         variantError={variantError}
@@ -400,6 +477,7 @@ function PosItemCard({
   flash,
   currencySymbol,
   categoryName,
+  promoEligible,
   selectedVariantId,
   itemQty,
   variantError,
@@ -415,6 +493,7 @@ function PosItemCard({
   flash: boolean;
   currencySymbol: string;
   categoryName?: string;
+  promoEligible?: boolean;
   selectedVariantId: number | null;
   itemQty: number;
   variantError: boolean;
@@ -447,7 +526,12 @@ function PosItemCard({
         {categoryName ? <p className="mb-1 text-xs text-fg-muted">{categoryName}</p> : null}
         <div className="flex items-start justify-between gap-2">
           <span className="font-semibold text-fg-white">{item.name}</span>
-          {flash ? <Check className="h-5 w-5 shrink-0 text-fg-green" aria-hidden /> : null}
+          <span className="flex shrink-0 items-center gap-1.5">
+            {promoEligible && !flash ? (
+              <Tag className="h-4 w-4 text-fg-yellow" aria-label="Eligible for active promo" />
+            ) : null}
+            {flash ? <Check className="h-5 w-5 text-fg-green" aria-hidden /> : null}
+          </span>
         </div>
         <p className="mt-1 text-sm text-fg-muted">{priceLabel}</p>
       </button>
@@ -476,7 +560,7 @@ function PosItemCard({
                 ))}
               </div>
             )}
-            {variantError ? <p className="mt-1 text-sm text-red-400">Please select a variant</p> : null}
+            {variantError ? <p className="mt-1 text-sm text-fg-red">Please select a variant</p> : null}
           </div>
           {item.modifiers.length > 0 ? (
             <div className="mb-3 space-y-2">

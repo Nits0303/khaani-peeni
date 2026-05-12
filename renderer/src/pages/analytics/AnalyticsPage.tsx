@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   Bar,
@@ -15,7 +15,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { BarChart2, CheckCircle2, RefreshCw } from "lucide-react";
+import { BarChart2, CheckCircle2 } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { apiGet } from "@renderer/lib/api";
 import { formatMoney } from "@renderer/lib/format-money";
@@ -27,11 +27,31 @@ import {
   computePresetRange,
   type AnalyticsTab,
   type DatePreset,
+  type ExportFormat,
   type OrderTypeFilter,
   type PaymentFilter,
   useAnalyticsStore,
 } from "@renderer/stores/analytics-store";
 import { useSettingsStore } from "@renderer/stores/settings-store";
+import { useAuthStore } from "@renderer/stores/auth-store";
+import { AnalyticsFilterBar } from "@renderer/components/analytics/AnalyticsFilterBar";
+import {
+  buildAnalyticsFilename,
+  buildBanquetCsv,
+  buildFinancialCsv,
+  buildInventoryCsv,
+  buildOperationalCsv,
+  buildSalesCsv,
+  buildSummaryCsv,
+  logExportEvent,
+  savePdfFromHtml,
+  saveTextFile,
+  SECTION_LABEL,
+  type AnalyticsSectionId,
+  type AnalyticsFiltersForExport,
+} from "@renderer/utils/exportUtils";
+import { buildAnalyticsReportHtml } from "@renderer/lib/analytics-report-html";
+import { useToast } from "@renderer/hooks/useToast";
 
 const TOOLTIP_STYLE = {
   backgroundColor: "var(--bg-modal)",
@@ -46,6 +66,11 @@ const BLUE = "var(--fg-blue)";
 const GREEN = "var(--fg-green)";
 const YELLOW = "var(--fg-yellow)";
 const RED = "var(--fg-red)";
+const LINE_BLUE = "#2563eb";
+const LINE_RED = "#d24343cf";
+const LINE_GREEN = "#16a34a";
+const LINE_VIOLET = "#7c3aed";
+const HORIZONTAL_BAR_SIZE = 22;
 
 const daysInclusive = (from: string, to: string): number => {
   const a = new Date(`${from}T12:00:00Z`).getTime();
@@ -64,8 +89,6 @@ const formatDuration = (totalSec: number): string => {
   const s = Math.floor(totalSec % 60);
   return `${m} min ${s} sec`;
 };
-
-const formatMinutes = (totalSec: number): string => `${Math.round(totalSec / 60)} min`;
 
 const hourTick = (h: number): string => {
   if (h === 0) {
@@ -127,6 +150,14 @@ type OverviewPayload = {
 
 type SalesPayload = {
   granularity: string;
+  outlet_sales_trend: {
+    bucket: string;
+    label: string;
+    total_sales_paise: number;
+    dine_in_paise: number;
+    takeaway_paise: number;
+    delivery_paise: number;
+  }[];
   revenue_trend: { bucket: string; label: string; revenue_paise: number }[];
   order_volume_trend: { bucket: string; label: string; order_count: number }[];
   order_type_distribution: {
@@ -178,6 +209,72 @@ type InventoryPayload = {
   computed_at: string;
 };
 
+type BanquetBookingRow = {
+  id: number;
+  banquetId: number;
+  customerName: string;
+  customerPhone: string | null;
+  eventType: string;
+  guestCount: number;
+  startTime: string;
+  endTime: string;
+  advancePaid: number;
+  advanceAmount: number;
+  /** Full agreed bill in paise (Sprint 25 banquet payments). */
+  totalAmount: number;
+  /** Sum of every receipt against the booking, in paise. */
+  paidSoFar: number;
+  paymentModeName: string | null;
+  staffCount: number;
+  status: string;
+  createdByName: string | null;
+  createdAt: string;
+  banquetName: string;
+};
+
+/** Derive a {Paid | Outstanding ₹X | Unpaid | Total not set} label + colour class. */
+const banquetPaymentBadge = (
+  totalPaise: number,
+  paidPaise: number,
+  currencySymbol: string
+): { label: string; cls: string } => {
+  if (totalPaise <= 0 && paidPaise <= 0) {
+    return { label: "Total not set", cls: "text-fg-muted" };
+  }
+  if (totalPaise > 0 && paidPaise >= totalPaise) {
+    return { label: "Paid", cls: "text-fg-green" };
+  }
+  if (paidPaise > 0) {
+    return {
+      label: `Outstanding ${formatMoney(currencySymbol, Math.max(0, totalPaise - paidPaise))}`,
+      cls: "text-fg-yellow",
+    };
+  }
+  return { label: "Unpaid", cls: "text-fg-red" };
+};
+type BanquetInsightsPayload = { future: BanquetBookingRow[]; past: BanquetBookingRow[] };
+
+type BanquetOutletBucket = {
+  bucket: string;
+  label: string;
+  banquet_paise: number;
+  non_banquet_paise: number;
+  total_paise: number;
+};
+
+type BanquetRevenueBucket = {
+  bucket: string;
+  label: string;
+  banquet_paise: number;
+};
+
+type BanquetTrendsPayload = {
+  granularity: "day" | "week";
+  outlet_sales_trend: BanquetOutletBucket[];
+  revenue_trend: BanquetRevenueBucket[];
+  computed_at: string;
+};
+
 export const AnalyticsPage = (): JSX.Element => {
   const [searchParams, setSearchParams] = useSearchParams();
   const outlet = useSettingsStore((s) => s.outlet);
@@ -201,6 +298,15 @@ export const AnalyticsPage = (): JSX.Element => {
   const setPaymentStatus = useAnalyticsStore((s) => s.setPaymentStatus);
   const setData = useAnalyticsStore((s) => s.setData);
   const clearDataCache = useAnalyticsStore((s) => s.clearDataCache);
+  const exportFormatPref = useAnalyticsStore((s) => s.exportFormatPref);
+  const setExportFormatPref = useAnalyticsStore((s) => s.setExportFormatPref);
+
+  const token = useAuthStore((s) => s.token);
+  const branchCode = useAuthStore((s) => s.branchCode);
+  const branchName = useAuthStore((s) => s.branchName);
+  const isAdmin = useAuthStore((s) => s.permissions.includes("CAN_MANAGE_ROLES") || s.isSuperAdmin);
+  const { showError, showSuccess, showInfo } = useToast();
+  const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
     const tab = searchParams.get("tab");
@@ -256,6 +362,15 @@ export const AnalyticsPage = (): JSX.Element => {
     setDateRange(customFrom, customTo, "CUSTOM");
   };
 
+  const applyCustomDateFromBar = (from: string, to: string): void => {
+    const span = daysInclusive(from, to);
+    const maxDays = isAdmin ? 365 : 31;
+    if (!Number.isFinite(span) || span < 1 || span > maxDays) {
+      return;
+    }
+    setDateRange(from, to, "CUSTOM");
+  };
+
   const [overview, setOverview] = useState<OverviewPayload | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewErr, setOverviewErr] = useState(false);
@@ -280,6 +395,40 @@ export const AnalyticsPage = (): JSX.Element => {
   const [inventory, setInventory] = useState<InventoryPayload | null>(null);
   const [invLoading, setInvLoading] = useState(false);
   const [invErr, setInvErr] = useState(false);
+  const [banquetInsights, setBanquetInsights] = useState<BanquetInsightsPayload | null>(null);
+  const [banquetLoading, setBanquetLoading] = useState(false);
+  const [banquetErr, setBanquetErr] = useState(false);
+  const [banquetTrends, setBanquetTrends] = useState<BanquetTrendsPayload | null>(null);
+  const [banquetTrendsLoading, setBanquetTrendsLoading] = useState(false);
+  const [banquetTrendsErr, setBanquetTrendsErr] = useState(false);
+  const [expandedBookingId, setExpandedBookingId] = useState<number | null>(null);
+
+  // The backend already pads the daily axis to ≥5 days when the user filter is shorter,
+  // so the trend arrays come back populated with real data on every visible day. We
+  // still trim to the most recent 10 buckets so very long ranges don't crowd the chart.
+  const daySalesCharts = useMemo(() => {
+    const outlet = sales?.outlet_sales_trend ?? [];
+    const revenue = sales?.revenue_trend ?? [];
+    const volume = sales?.order_volume_trend ?? [];
+    if (!sales || sales.granularity !== "day") {
+      return { outlet, revenue, volume };
+    }
+    const tail = <T,>(arr: T[]): T[] => (arr.length > 10 ? arr.slice(-10) : arr);
+    return { outlet: tail(outlet), revenue: tail(revenue), volume: tail(volume) };
+  }, [sales]);
+
+  // Mirror the daily-axis tail behaviour used in the Sales tab so long ranges
+  // don't crowd the banquet charts. The backend already pads short ranges to
+  // a 5-day floor, so this only trims the right tail in day mode.
+  const dayBanquetCharts = useMemo(() => {
+    const outlet = banquetTrends?.outlet_sales_trend ?? [];
+    const revenue = banquetTrends?.revenue_trend ?? [];
+    if (!banquetTrends || banquetTrends.granularity !== "day") {
+      return { outlet, revenue };
+    }
+    const tail = <T,>(arr: T[]): T[] => (arr.length > 10 ? arr.slice(-10) : arr);
+    return { outlet: tail(outlet), revenue: tail(revenue) };
+  }, [banquetTrends]);
 
   const [lastComputedAt, setLastComputedAt] = useState<string | null>(null);
   const [forceTick, setForceTick] = useState(0);
@@ -406,6 +555,49 @@ export const AnalyticsPage = (): JSX.Element => {
     [dateFrom, dateTo, filterKey, mergeComputed, setData]
   );
 
+  const fetchBanquetInsights = useCallback(
+    async (refresh: boolean) => {
+      setBanquetLoading(true);
+      setBanquetErr(false);
+      try {
+        const p = new URLSearchParams({ date_from: dateFrom, date_to: dateTo });
+        if (refresh) {
+          p.set("refresh", "1");
+        }
+        const data = await apiGet<BanquetInsightsPayload>(`/api/analytics/banquet-bookings?${p.toString()}`, null);
+        setBanquetInsights(data);
+        setData(filterKey, "banquet", data as unknown as Record<string, unknown>);
+      } catch {
+        setBanquetErr(true);
+      } finally {
+        setBanquetLoading(false);
+      }
+    },
+    [dateFrom, dateTo, filterKey, setData]
+  );
+
+  const fetchBanquetTrends = useCallback(
+    async (refresh: boolean) => {
+      setBanquetTrendsLoading(true);
+      setBanquetTrendsErr(false);
+      try {
+        const p = new URLSearchParams({ date_from: dateFrom, date_to: dateTo });
+        if (refresh) {
+          p.set("refresh", "1");
+        }
+        const data = await apiGet<BanquetTrendsPayload>(`/api/analytics/banquet-trends?${p.toString()}`, null);
+        setBanquetTrends(data);
+        mergeComputed(data.computed_at);
+        setData(filterKey, "banquet-trends", data as unknown as Record<string, unknown>);
+      } catch {
+        setBanquetTrendsErr(true);
+      } finally {
+        setBanquetTrendsLoading(false);
+      }
+    },
+    [dateFrom, dateTo, filterKey, mergeComputed, setData]
+  );
+
   useEffect(() => {
     void fetchOverview(false);
   }, [fetchOverview, forceTick]);
@@ -434,6 +626,13 @@ export const AnalyticsPage = (): JSX.Element => {
     }
   }, [activeTab, fetchInventory, forceTick]);
 
+  useEffect(() => {
+    if (activeTab === "banquet") {
+      void fetchBanquetInsights(false);
+      void fetchBanquetTrends(false);
+    }
+  }, [activeTab, fetchBanquetInsights, fetchBanquetTrends, forceTick]);
+
   const onManualRefresh = (): void => {
     clearDataCache();
     setLastComputedAt(null);
@@ -449,6 +648,10 @@ export const AnalyticsPage = (): JSX.Element => {
     }
     if (activeTab === "inventory") {
       void fetchInventory(true);
+    }
+    if (activeTab === "banquet") {
+      void fetchBanquetInsights(true);
+      void fetchBanquetTrends(true);
     }
     setForceTick((x) => x + 1);
   };
@@ -471,6 +674,134 @@ export const AnalyticsPage = (): JSX.Element => {
     }
     return Date.now() - new Date(lastComputedAt).getTime() > 60 * 60 * 1000;
   }, [lastComputedAt, forceTick]);
+
+  const exportFilters = useMemo<AnalyticsFiltersForExport>(
+    () => ({ dateFrom, dateTo, orderType, paymentStatus }),
+    [dateFrom, dateTo, orderType, paymentStatus]
+  );
+
+  const sectionToId = (tab: AnalyticsTab): AnalyticsSectionId => tab;
+
+  const buildCsvForActiveTab = (): string => {
+    switch (activeTab) {
+      case "summary":
+        return buildSummaryCsv(overview, exportFilters);
+      case "sales":
+        return buildSalesCsv(sales, topItems, exportFilters);
+      case "operational":
+        return buildOperationalCsv(operational, exportFilters);
+      case "financial":
+        return buildFinancialCsv(financial, exportFilters);
+      case "inventory":
+        return buildInventoryCsv(inventory);
+      case "banquet":
+        return buildBanquetCsv(banquetInsights);
+      default:
+        return "";
+    }
+  };
+
+  const buildPdfHtmlForActiveTab = (): string => {
+    const header = {
+      branchName,
+      branchCode,
+      outletShopName: outlet.shopName ?? null,
+      currencySymbol,
+      exportedAtIso: new Date().toISOString(),
+      filters: { dateFrom, dateTo, orderType, paymentStatus },
+    };
+    switch (activeTab) {
+      case "summary":
+        return buildAnalyticsReportHtml({ sectionId: "summary", summary: overview }, header);
+      case "sales":
+        return buildAnalyticsReportHtml(
+          {
+            sectionId: "sales",
+            sales: sales
+              ? { ...sales, topItems: topItems?.items, topItemsBy: topItems?.by }
+              : null,
+          },
+          header
+        );
+      case "operational":
+        return buildAnalyticsReportHtml({ sectionId: "operational", operational }, header);
+      case "financial":
+        return buildAnalyticsReportHtml({ sectionId: "financial", financial }, header);
+      case "inventory":
+        return buildAnalyticsReportHtml({ sectionId: "inventory", inventory }, header);
+      case "banquet":
+        return buildAnalyticsReportHtml({ sectionId: "banquet", banquet: banquetInsights }, header);
+      default:
+        return "";
+    }
+  };
+
+  const handleExport = async (format: ExportFormat): Promise<void> => {
+    if (isExporting) {
+      return;
+    }
+    setExportFormatPref(format);
+    setIsExporting(true);
+    showInfo("Preparing export…");
+    try {
+      const sectionId = sectionToId(activeTab);
+      const filename = buildAnalyticsFilename(branchCode, sectionId, exportFilters, format);
+      if (format === "csv") {
+        const csv = buildCsvForActiveTab();
+        if (!csv || csv.trim().length === 0) {
+          showError("Nothing to export yet — load the section first.");
+          return;
+        }
+        const result = await saveTextFile(filename, csv, "text/csv");
+        if (!result.success) {
+          if (result.filePath !== undefined) {
+            showError("Could not save CSV file.");
+          }
+          return;
+        }
+        showSuccess(`Saved: ${result.filePath?.split(/[\\/]/).pop() ?? filename}`);
+        await logExportEvent(token, {
+          action: "ANALYTICS_EXPORTED_CSV",
+          entity_type: "analytics",
+          new_value: {
+            section: SECTION_LABEL[sectionId],
+            format: "csv",
+            filters: exportFilters,
+            filename,
+          },
+        });
+      } else {
+        const html = buildPdfHtmlForActiveTab();
+        if (!html.trim()) {
+          showError("Nothing to export yet — load the section first.");
+          return;
+        }
+        const result = await savePdfFromHtml(filename, html, { pageSize: "A4" });
+        if (!result.success) {
+          if (result.filePath !== undefined) {
+            showError("Could not save PDF file.");
+          }
+          return;
+        }
+        showSuccess(`Saved: ${result.filePath?.split(/[\\/]/).pop() ?? filename}`);
+        await logExportEvent(token, {
+          action: "ANALYTICS_EXPORTED_PDF",
+          entity_type: "analytics",
+          new_value: {
+            section: SECTION_LABEL[sectionId],
+            format: "pdf",
+            filters: exportFilters,
+            filename,
+          },
+        });
+      }
+    } catch (e) {
+      console.error("[analytics:export]", e);
+      showError("Export failed. Please try again.");
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   useEffect(() => {
     staleRefetchArmed.current = false;
@@ -498,6 +829,9 @@ export const AnalyticsPage = (): JSX.Element => {
     if (activeTab === "inventory") {
       void fetchInventory(false);
     }
+    if (activeTab === "banquet") {
+      void fetchBanquetInsights(false);
+    }
   }, [
     cacheExpiredUi,
     activeTab,
@@ -506,6 +840,7 @@ export const AnalyticsPage = (): JSX.Element => {
     fetchOperational,
     fetchFinancial,
     fetchInventory,
+    fetchBanquetInsights,
   ]);
 
   const paymentRateColor = (pct: number): string => {
@@ -524,19 +859,8 @@ export const AnalyticsPage = (): JSX.Element => {
     { id: "operational", label: "Operational Analytics" },
     { id: "financial", label: "Financial Risk" },
     { id: "inventory", label: "Inventory Insights" },
+    { id: "banquet", label: "Banquet Bookings" },
   ];
-
-  const presetBtn = (p: DatePreset, label: string): JSX.Element => (
-    <Button
-      type="button"
-      size="sm"
-      variant={datePreset === p ? "default" : "secondary"}
-      className={datePreset === p ? "" : "bg-bg-card"}
-      onClick={() => applyPreset(p)}
-    >
-      {label}
-    </Button>
-  );
 
   const noSalesSummary =
     !overviewLoading &&
@@ -549,9 +873,9 @@ export const AnalyticsPage = (): JSX.Element => {
 
   const orderTypePieData = sales
     ? [
-        { name: "Dine-in", value: sales.order_type_distribution.dine_in, fill: GREEN },
-        { name: "Takeaway", value: sales.order_type_distribution.takeaway, fill: BLUE },
-        { name: "Delivery", value: sales.order_type_distribution.delivery, fill: YELLOW },
+        { name: "Dine-in", value: sales.order_type_distribution.dine_in, fill: LINE_RED },
+        { name: "Takeaway", value: sales.order_type_distribution.takeaway, fill: LINE_GREEN },
+        { name: "Delivery", value: sales.order_type_distribution.delivery, fill: LINE_VIOLET },
       ].filter((x) => x.value > 0)
     : [];
 
@@ -563,13 +887,10 @@ export const AnalyticsPage = (): JSX.Element => {
     : [];
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-6">
-      <div className="flex flex-wrap items-center gap-2 border-b border-bg-modal pb-3">
-        <BarChart2 className="h-6 w-6 text-fg-yellow" />
-        <h1 className="text-xl font-semibold text-fg-white">Analytics</h1>
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4 md:p-5">
+      {/* Page title removed — it's already shown in the global TopBar (`Analytics`). */}
 
-      <div className="flex flex-wrap gap-1 border-b border-bg-modal/60 pb-2">
+      <div className="flex flex-wrap gap-1 border-b border-bg-modal/60 pb-1">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -587,123 +908,31 @@ export const AnalyticsPage = (): JSX.Element => {
         ))}
       </div>
 
-      <div className="rounded-lg border border-bg-modal/60 bg-bg-card/40 p-4">
-        <div className="flex flex-wrap items-start gap-3">
-          <div className="min-w-0 flex-1 space-y-2">
-            <p className="text-xs font-medium uppercase tracking-wide text-fg-muted">Date range</p>
-            <div className="flex flex-wrap gap-2">
-              {presetBtn("TODAY", "Today")}
-              {presetBtn("YESTERDAY", "Yesterday")}
-              {presetBtn("LAST_7", "Last 7 Days")}
-              {presetBtn("THIS_MONTH", "This Month")}
-              <Button
-                type="button"
-                size="sm"
-                variant={datePreset === "CUSTOM" ? "default" : "secondary"}
-                className={datePreset === "CUSTOM" ? "" : "bg-bg-card"}
-                onClick={() => applyPreset("CUSTOM")}
-              >
-                Custom
-              </Button>
-            </div>
-            {datePreset === "CUSTOM" ? (
-              <div className="flex flex-wrap items-end gap-2 pt-1">
-                <label className="flex flex-col gap-1 text-xs text-fg-muted">
-                  From
-                  <input
-                    type="date"
-                    value={customFrom}
-                    onChange={(e) => setCustomFrom(e.target.value)}
-                    className="rounded-md border border-bg-modal bg-bg-page px-2 py-1.5 text-fg-white"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-xs text-fg-muted">
-                  To
-                  <input
-                    type="date"
-                    value={customTo}
-                    onChange={(e) => setCustomTo(e.target.value)}
-                    className="rounded-md border border-bg-modal bg-bg-page px-2 py-1.5 text-fg-white"
-                  />
-                </label>
-                <Button type="button" size="sm" variant="secondary" onClick={() => commitCustom()}>
-                  Apply
-                </Button>
-                {daysInclusive(customFrom, customTo) > 365 ? (
-                  <span className="text-xs text-fg-red">Maximum range is 365 days.</span>
-                ) : null}
-              </div>
-            ) : null}
-            <p className="text-sm text-fg-muted">
-              Showing data from {dateFrom} to {dateTo}
-            </p>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <p className="text-xs font-medium uppercase tracking-wide text-fg-muted">Order type</p>
-            <div className="flex flex-wrap gap-1">
-              {(["ALL", "DINE_IN", "TAKEAWAY", "DELIVERY"] as const).map((t) => (
-                <Button
-                  key={t}
-                  type="button"
-                  size="sm"
-                  variant={orderType === t ? "default" : "secondary"}
-                  className={orderType === t ? "" : "bg-bg-card"}
-                  onClick={() => setOrderType(t)}
-                >
-                  {t === "ALL"
-                    ? "All"
-                    : t === "DINE_IN"
-                      ? "Dine-in"
-                      : t === "TAKEAWAY"
-                        ? "Takeaway"
-                        : "Delivery"}
-                </Button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <p className="text-xs font-medium uppercase tracking-wide text-fg-muted">Payment</p>
-            <div className="flex flex-wrap gap-1">
-              {(["ALL", "PAID", "NOT_PAID"] as const).map((t) => (
-                <Button
-                  key={t}
-                  type="button"
-                  size="sm"
-                  variant={paymentStatus === t ? "default" : "secondary"}
-                  className={paymentStatus === t ? "" : "bg-bg-card"}
-                  onClick={() => setPaymentStatus(t)}
-                >
-                  {t === "ALL" ? "All" : t === "PAID" ? "Paid" : "Not Paid"}
-                </Button>
-              ))}
-            </div>
-          </div>
-
-          <div className="ml-auto flex flex-col items-end gap-2">
-            {cacheExpiredUi ? (
-              <span className="text-xs text-fg-yellow">Cache expired — refreshing…</span>
-            ) : null}
-            <div className="flex items-center gap-2">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span>
-                    <Button type="button" size="sm" variant="secondary" disabled className="cursor-not-allowed opacity-60">
-                      Export
-                    </Button>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>Export coming in a future version.</TooltipContent>
-              </Tooltip>
-              <span className="text-xs text-fg-muted">Last updated: {cacheAgeLabel}</span>
-              <Button type="button" size="icon" variant="secondary" className="bg-bg-card" onClick={() => onManualRefresh()}>
-                <RefreshCw className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-        </div>
-      </div>
+      <AnalyticsFilterBar
+        showOrderType={activeTab === "summary" || activeTab === "sales"}
+        showPaymentStatus={activeTab === "summary" || activeTab === "sales"}
+        value={{
+          datePreset,
+          dateFrom,
+          dateTo,
+          orderType,
+          paymentStatus,
+        }}
+        onDatePresetChange={(p) => applyPreset(p)}
+        onCustomDateApply={(from, to) => applyCustomDateFromBar(from, to)}
+        onOrderTypeChange={(t) => setOrderType(t)}
+        onPaymentStatusChange={(p) => setPaymentStatus(p)}
+        onRefresh={() => onManualRefresh()}
+        isRefreshing={false}
+        lastUpdatedLabel={cacheAgeLabel}
+        onExport={(f) => void handleExport(f)}
+        isExporting={isExporting}
+        exportDefaultFormat={exportFormatPref}
+        onExportDefaultFormatChange={(f) => setExportFormatPref(f)}
+        sectionLabel={SECTION_LABEL[sectionToId(activeTab)]}
+        customMaxDays={isAdmin ? 365 : 31}
+        cacheExpiredHint={cacheExpiredUi}
+      />
 
       {activeTab === "summary" ? (
         <div className="space-y-4">
@@ -781,7 +1010,7 @@ export const AnalyticsPage = (): JSX.Element => {
       ) : null}
 
       {activeTab === "sales" ? (
-        <div className="space-y-8">
+        <div className="space-y-6">
           {salesLoading ? (
             <div className="grid gap-4 md:grid-cols-2">
               <SectionSkeleton className="h-72" />
@@ -798,6 +1027,43 @@ export const AnalyticsPage = (): JSX.Element => {
             </div>
           ) : (
             <>
+              <div>
+                <h2 className="text-lg font-medium text-fg-yellow">Outlet Sales Comparison</h2>
+                <p className="text-sm text-fg-muted">
+                  Sales split across dine-in, takeaway, and delivery for the selected period.
+                </p>
+                <div className="mt-3 h-72 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={daySalesCharts.outlet}>
+                      <CartesianGrid stroke={CHART_MUTED} strokeOpacity={0.2} />
+                      <XAxis dataKey="label" tick={{ fill: CHART_MUTED, fontSize: 11 }} />
+                      <YAxis
+                        tick={{ fill: CHART_MUTED, fontSize: 11 }}
+                        tickFormatter={(v) => Math.round(Number(v) / 100).toString()}
+                      />
+                      <RechartsTooltip
+                        contentStyle={TOOLTIP_STYLE}
+                        formatter={(v: number, name) => {
+                          const labels: Record<string, string> = {
+                            total_sales_paise: "Total Sales",
+                            dine_in_paise: "Dine-in",
+                            takeaway_paise: "Takeaway",
+                            delivery_paise: "Delivery",
+                          };
+                          return [formatMoney(currencySymbol, v), labels[String(name)] ?? String(name)];
+                        }}
+                        labelFormatter={(l) => String(l)}
+                      />
+                      <Legend />
+                      <Line type="monotone" dataKey="total_sales_paise" name="Total Sales" stroke={LINE_BLUE} strokeWidth={2.25} dot={false} strokeOpacity={0.8} />
+                      <Line type="monotone" dataKey="dine_in_paise" name="Dine-in" stroke={LINE_RED} strokeWidth={2} dot={false} strokeOpacity={0.8} />
+                      <Line type="monotone" dataKey="takeaway_paise" name="Takeaway" stroke={LINE_GREEN} strokeWidth={2} dot={false} strokeOpacity={0.8} />
+                      <Line type="monotone" dataKey="delivery_paise" name="Delivery" stroke={LINE_VIOLET} strokeWidth={2} dot={false} strokeOpacity={0.8} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
               <div>
                 <h2 className="text-lg font-medium text-fg-yellow">Revenue Trend</h2>
                 <p className="text-sm text-fg-muted">
@@ -819,7 +1085,7 @@ export const AnalyticsPage = (): JSX.Element => {
                 </div>
                 <div className="mt-3 h-72 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={sales?.revenue_trend ?? []}>
+                    <LineChart data={daySalesCharts.revenue}>
                       <CartesianGrid stroke={CHART_MUTED} strokeOpacity={0.2} />
                       <XAxis dataKey="label" tick={{ fill: CHART_MUTED, fontSize: 11 }} />
                       <YAxis
@@ -831,7 +1097,7 @@ export const AnalyticsPage = (): JSX.Element => {
                         formatter={(v: number) => [formatMoney(currencySymbol, v), "Revenue"]}
                         labelFormatter={(l) => String(l)}
                       />
-                      <Line type="monotone" dataKey="revenue_paise" stroke={ACCENT} strokeWidth={2} dot={false} />
+                      <Line type="monotone" dataKey="revenue_paise" stroke={ACCENT} strokeWidth={2} dot={false} strokeOpacity={0.8} />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
@@ -841,13 +1107,17 @@ export const AnalyticsPage = (): JSX.Element => {
                 <h2 className="text-lg font-medium text-fg-yellow">Order Volume</h2>
                 <div className="mt-3 h-72 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={sales?.order_volume_trend ?? []}>
+                    <LineChart data={daySalesCharts.volume}>
                       <CartesianGrid stroke={CHART_MUTED} strokeOpacity={0.2} />
                       <XAxis dataKey="label" tick={{ fill: CHART_MUTED, fontSize: 11 }} />
                       <YAxis tick={{ fill: CHART_MUTED, fontSize: 11 }} allowDecimals={false} />
-                      <RechartsTooltip contentStyle={TOOLTIP_STYLE} cursor={false} />
-                      <Bar dataKey="order_count" fill={BLUE} radius={[4, 4, 0, 0]} />
-                    </BarChart>
+                      <RechartsTooltip
+                        contentStyle={TOOLTIP_STYLE}
+                        formatter={(v: number) => [v, "Orders"]}
+                        labelFormatter={(l) => String(l)}
+                      />
+                      <Line type="monotone" dataKey="order_count" stroke={BLUE} strokeWidth={2} dot={false} strokeOpacity={0.8} />
+                    </LineChart>
                   </ResponsiveContainer>
                 </div>
               </div>
@@ -872,6 +1142,7 @@ export const AnalyticsPage = (): JSX.Element => {
                           innerRadius={70}
                           outerRadius={110}
                           paddingAngle={2}
+                          opacity={0.8}
                         >
                           {orderTypePieData.map((e, i) => (
                             <Cell key={i} fill={e.fill} />
@@ -938,12 +1209,12 @@ export const AnalyticsPage = (): JSX.Element => {
                     No item sales found for this date range yet.
                   </div>
                 ) : (
-                  <div className="mt-3 h-[480px] w-full">
+                  <div className="mt-3 h-[480px] min-h-[440px] w-full overflow-hidden">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart
                         layout="vertical"
                         data={[...(topItems?.items ?? [])].reverse()}
-                        margin={{ left: 16, right: 16 }}
+                        margin={{ top: 10, right: 30, left: 20, bottom: 60 }}
                       >
                         <CartesianGrid stroke={CHART_MUTED} strokeOpacity={0.2} horizontal={false} />
                         <XAxis
@@ -980,7 +1251,9 @@ export const AnalyticsPage = (): JSX.Element => {
                         <Bar
                           dataKey={topBy === "revenue" ? "revenue_paise" : "quantity"}
                           fill={ACCENT}
+                          barSize={HORIZONTAL_BAR_SIZE}
                           radius={[0, 4, 4, 0]}
+                          fillOpacity={0.8}
                         />
                       </BarChart>
                     </ResponsiveContainer>
@@ -993,12 +1266,11 @@ export const AnalyticsPage = (): JSX.Element => {
       ) : null}
 
       {activeTab === "operational" ? (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {opLoading ? (
-            <div className="grid gap-3 md:grid-cols-2">
+            <div className="grid gap-3">
               <SectionSkeleton className="h-28" />
-              <SectionSkeleton className="h-28" />
-              <SectionSkeleton className="h-72 md:col-span-2" />
+              <SectionSkeleton className="h-72" />
             </div>
           ) : opErr ? (
             <div className="text-fg-red">
@@ -1009,7 +1281,7 @@ export const AnalyticsPage = (): JSX.Element => {
             </div>
           ) : (
             <>
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className="grid gap-3">
                 <div className="rounded-lg border border-bg-modal/60 bg-bg-card p-4">
                   <p className="text-sm text-fg-muted">Avg. Order Completion Time</p>
                   <p className="mt-2 text-xl font-semibold text-fg-white">
@@ -1018,21 +1290,11 @@ export const AnalyticsPage = (): JSX.Element => {
                       : formatDuration(operational.average_completion_time_seconds)}
                   </p>
                 </div>
-                <div className="rounded-lg border border-bg-modal/60 bg-bg-card p-4">
-                  <p className="text-sm text-fg-muted">Avg. Table Turnaround</p>
-                  <p className="mt-2 text-xl font-semibold text-fg-white">
-                    {operational?.outlet_business_type === "QSR" || operational?.outlet_business_type === "CLOUD_KITCHEN"
-                      ? "N/A — No table data"
-                      : operational?.average_table_turnaround_seconds == null
-                        ? "No data"
-                        : formatMinutes(operational.average_table_turnaround_seconds)}
-                  </p>
-                </div>
               </div>
               <div>
                 <h2 className="text-lg font-medium text-fg-yellow">Peak Hours — Order Volume by Hour</h2>
                 <p className="text-sm text-fg-muted">Based on order creation times in the outlet timezone.</p>
-                <div className="mt-3 h-72 w-full">
+                <div className="mt-3 h-80 w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={operational?.peak_hours_data ?? []}>
                       <CartesianGrid stroke={CHART_MUTED} strokeOpacity={0.2} />
@@ -1046,7 +1308,7 @@ export const AnalyticsPage = (): JSX.Element => {
                         contentStyle={TOOLTIP_STYLE}
                         labelFormatter={(h) => hourTick(Number(h))}
                       />
-                      <Bar dataKey="order_count" radius={[4, 4, 0, 0]}>
+                      <Bar dataKey="order_count" radius={[4, 4, 0, 0]} fillOpacity={0.8}>
                         {(operational?.peak_hours_data ?? []).map((e, i) => (
                           <Cell
                             key={i}
@@ -1066,7 +1328,7 @@ export const AnalyticsPage = (): JSX.Element => {
       ) : null}
 
       {activeTab === "financial" ? (
-        <div className="space-y-8">
+        <div className="space-y-6">
           {finLoading ? (
             <div className="grid gap-4">
               <SectionSkeleton className="h-80" />
@@ -1096,6 +1358,7 @@ export const AnalyticsPage = (): JSX.Element => {
                         cy="50%"
                         innerRadius={65}
                         outerRadius={100}
+                        opacity={0.8}
                       >
                         {paymentPieData.map((e, i) => (
                           <Cell key={i} fill={e.fill} />
@@ -1129,7 +1392,7 @@ export const AnalyticsPage = (): JSX.Element => {
                       <XAxis dataKey="label" tick={{ fill: CHART_MUTED, fontSize: 11 }} />
                       <YAxis tick={{ fill: CHART_MUTED, fontSize: 11 }} allowDecimals={false} />
                       <RechartsTooltip contentStyle={TOOLTIP_STYLE} />
-                      <Bar dataKey="count" fill={YELLOW} radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="count" fill={YELLOW} radius={[4, 4, 0, 0]} fillOpacity={0.8} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -1150,7 +1413,7 @@ export const AnalyticsPage = (): JSX.Element => {
                       <XAxis dataKey="label" tick={{ fill: CHART_MUTED, fontSize: 11 }} />
                       <YAxis tick={{ fill: CHART_MUTED, fontSize: 11 }} allowDecimals={false} />
                       <RechartsTooltip contentStyle={TOOLTIP_STYLE} />
-                      <Bar dataKey="count" fill={RED} radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="count" fill={RED} radius={[4, 4, 0, 0]} fillOpacity={0.8} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -1191,7 +1454,7 @@ export const AnalyticsPage = (): JSX.Element => {
       ) : null}
 
       {activeTab === "inventory" ? (
-        <div className="space-y-8">
+        <div className="space-y-6">
           {invLoading ? (
             <div className="grid gap-4">
               <SectionSkeleton className="h-96" />
@@ -1216,12 +1479,12 @@ export const AnalyticsPage = (): JSX.Element => {
                     </p>
                   </div>
                 ) : (
-                  <div className="mt-3 h-[400px] w-full">
+                  <div className="mt-3 h-[460px] min-h-[420px] w-full overflow-hidden">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart
                         layout="vertical"
-                        data={[...(inventory?.consumption_by_ingredient ?? [])].reverse()}
-                        margin={{ left: 8, right: 8 }}
+                        data={[...(inventory?.consumption_by_ingredient ?? [])].reverse().slice(0, 10)}
+                        margin={{ top: 10, right: 24, left: 16, bottom: 48 }}
                       >
                         <CartesianGrid stroke={CHART_MUTED} strokeOpacity={0.2} horizontal={false} />
                         <XAxis type="number" tick={{ fill: CHART_MUTED, fontSize: 11 }} />
@@ -1234,7 +1497,7 @@ export const AnalyticsPage = (): JSX.Element => {
                             return [`${d.valueLabel} ${d.unitLabel}`, "Consumed"];
                           }}
                         />
-                        <Bar dataKey="total_quantity" fill={BLUE} radius={[0, 4, 4, 0]} />
+                        <Bar dataKey="total_quantity" fill={ACCENT} barSize={HORIZONTAL_BAR_SIZE} radius={[0, 4, 4, 0]} fillOpacity={0.8} />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -1248,12 +1511,12 @@ export const AnalyticsPage = (): JSX.Element => {
                     <p className="text-sm text-fg-muted">No wastage recorded in this period.</p>
                   </div>
                 ) : (
-                  <div className="mt-3 h-[400px] w-full">
+                  <div className="mt-3 h-[460px] min-h-[420px] w-full overflow-hidden">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart
                         layout="vertical"
-                        data={[...(inventory?.wastage_by_ingredient ?? [])].reverse()}
-                        margin={{ left: 8, right: 8 }}
+                        data={[...(inventory?.wastage_by_ingredient ?? [])].reverse().slice(0, 10)}
+                        margin={{ top: 10, right: 24, left: 16, bottom: 48 }}
                       >
                         <CartesianGrid stroke={CHART_MUTED} strokeOpacity={0.2} horizontal={false} />
                         <XAxis type="number" tick={{ fill: CHART_MUTED, fontSize: 11 }} />
@@ -1266,7 +1529,7 @@ export const AnalyticsPage = (): JSX.Element => {
                             return [`${d.valueLabel} ${d.unitLabel}`, "Wastage"];
                           }}
                         />
-                        <Bar dataKey="total_quantity" fill={RED} radius={[0, 4, 4, 0]} />
+                        <Bar dataKey="total_quantity" fill={ACCENT} barSize={HORIZONTAL_BAR_SIZE} radius={[0, 4, 4, 0]} fillOpacity={0.8} />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -1275,6 +1538,194 @@ export const AnalyticsPage = (): JSX.Element => {
               <p className="text-sm text-fg-muted">
                 Consumption and wastage data are shown independently. They are not combined or compared.
               </p>
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {activeTab === "banquet" ? (
+        <div className="space-y-6">
+          {banquetTrendsLoading ? (
+            <SectionSkeleton className="h-80" />
+          ) : banquetTrendsErr ? (
+            <section className="rounded-lg border border-bg-modal/60 bg-bg-card p-4 text-fg-red">
+              Failed to load banquet revenue charts.
+              <Button
+                type="button"
+                variant="secondary"
+                className="ml-2"
+                onClick={() => void fetchBanquetTrends(false)}
+              >
+                Retry
+              </Button>
+            </section>
+          ) : (
+            <>
+              <section className="rounded-lg border border-bg-modal/60 bg-bg-card p-4">
+                <h2 className="text-lg font-medium text-fg-yellow">Banquet Sales</h2>
+                <p className="mt-1 text-xs text-fg-muted">
+                  Sales generated by banquet bookings, bucketed by the day each payment was collected.
+                </p>
+                <div className="mt-3 h-72 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={dayBanquetCharts.outlet}>
+                      <CartesianGrid stroke={CHART_MUTED} strokeOpacity={0.2} />
+                      <XAxis dataKey="label" tick={{ fill: CHART_MUTED, fontSize: 11 }} />
+                      <YAxis
+                        tick={{ fill: CHART_MUTED, fontSize: 11 }}
+                        tickFormatter={(v) => Math.round(Number(v) / 100).toString()}
+                      />
+                      <RechartsTooltip
+                        contentStyle={TOOLTIP_STYLE}
+                        formatter={(v: number) => [formatMoney(currencySymbol, v), "Banquet"]}
+                        labelFormatter={(l) => String(l)}
+                      />
+                      <Legend />
+                      <Line
+                        type="monotone"
+                        dataKey="banquet_paise"
+                        name="Banquet"
+                        stroke={YELLOW}
+                        strokeWidth={2}
+                        dot={false}
+                        strokeOpacity={0.8}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </section>
+
+              <section className="rounded-lg border border-bg-modal/60 bg-bg-card p-4">
+                <h2 className="text-lg font-medium text-fg-yellow">Revenue Trend</h2>
+                <p className="mt-1 text-xs text-fg-muted">
+                  Banquet revenue collected per {banquetTrends?.granularity === "week" ? "week" : "day"}.
+                </p>
+                <div className="mt-3 h-72 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={dayBanquetCharts.revenue}>
+                      <CartesianGrid stroke={CHART_MUTED} strokeOpacity={0.2} />
+                      <XAxis dataKey="label" tick={{ fill: CHART_MUTED, fontSize: 11 }} />
+                      <YAxis
+                        tick={{ fill: CHART_MUTED, fontSize: 11 }}
+                        tickFormatter={(v) => Math.round(Number(v) / 100).toString()}
+                      />
+                      <RechartsTooltip
+                        contentStyle={TOOLTIP_STYLE}
+                        formatter={(v: number) => [formatMoney(currencySymbol, v), "Banquet revenue"]}
+                        labelFormatter={(l) => String(l)}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="banquet_paise"
+                        stroke={ACCENT}
+                        strokeWidth={2}
+                        dot={false}
+                        strokeOpacity={0.8}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </section>
+            </>
+          )}
+
+          {banquetLoading ? (
+            <SectionSkeleton className="h-80" />
+          ) : banquetErr ? (
+            <div className="text-fg-red">
+              Failed to load banquet bookings.
+              <Button type="button" variant="secondary" className="ml-2" onClick={() => void fetchBanquetInsights(false)}>
+                Retry
+              </Button>
+            </div>
+          ) : (
+            <>
+              <section className="rounded-lg border border-bg-modal/60 bg-bg-card p-4">
+                <h2 className="text-lg font-medium text-fg-yellow">Upcoming &amp; Future Bookings</h2>
+                {(banquetInsights?.future.length ?? 0) === 0 ? (
+                  <p className="mt-3 text-sm text-fg-muted">No upcoming bookings in the selected period.</p>
+                ) : (
+                  <div className="mt-3 overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="text-fg-muted">
+                        <tr>
+                          <th className="px-2 py-2 text-left">Customer Name</th>
+                          <th className="px-2 py-2 text-left">Banquet Name</th>
+                          <th className="px-2 py-2 text-left">Date</th>
+                          <th className="px-2 py-2 text-left">Time Slot</th>
+                          <th className="px-2 py-2 text-left">Guest Count</th>
+                          <th className="px-2 py-2 text-left">Payment</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(banquetInsights?.future ?? []).map((r) => {
+                          const badge = banquetPaymentBadge(r.totalAmount, r.paidSoFar, currencySymbol);
+                          return (
+                            <Fragment key={r.id}>
+                              <tr
+                                className="cursor-pointer border-t border-bg-modal/40 hover:bg-bg-page/30"
+                                onClick={() => setExpandedBookingId((v) => (v === r.id ? null : r.id))}
+                              >
+                                <td className="px-2 py-2">{r.customerName}</td>
+                                <td className="px-2 py-2">{r.banquetName}</td>
+                                <td className="px-2 py-2">{r.startTime.slice(0, 10)}</td>
+                                <td className="px-2 py-2">
+                                  {r.startTime.slice(11, 16)} - {r.endTime.slice(11, 16)}
+                                </td>
+                                <td className="px-2 py-2">{r.guestCount}</td>
+                                <td className={`px-2 py-2 ${badge.cls}`}>{badge.label}</td>
+                              </tr>
+                              {expandedBookingId === r.id ? (
+                                <tr className="bg-bg-page/40">
+                                  <td className="px-3 py-3 text-xs text-fg-muted" colSpan={6}>
+                                    Contact: {r.customerPhone || "—"} | Event: {r.eventType || "—"} | Staff: {r.staffCount} | Payment Mode: {r.paymentModeName || "—"} | Total: {formatMoney(currencySymbol, r.totalAmount)} | Paid: {formatMoney(currencySymbol, r.paidSoFar)} | Outstanding: {formatMoney(currencySymbol, Math.max(0, r.totalAmount - r.paidSoFar))} | Created By: {r.createdByName || "—"}
+                                  </td>
+                                </tr>
+                              ) : null}
+                            </Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+              <section className="rounded-lg border border-bg-modal/60 bg-bg-card p-4">
+                <h2 className="text-lg font-medium text-fg-yellow">Past Bookings</h2>
+                {(banquetInsights?.past.length ?? 0) === 0 ? (
+                  <p className="mt-3 text-sm text-fg-muted">No past bookings in the selected period.</p>
+                ) : (
+                  <div className="mt-3 overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="text-fg-muted">
+                        <tr>
+                          <th className="px-2 py-2 text-left">Customer Name</th>
+                          <th className="px-2 py-2 text-left">Banquet Name</th>
+                          <th className="px-2 py-2 text-left">Date</th>
+                          <th className="px-2 py-2 text-left">Guest Count</th>
+                          <th className="px-2 py-2 text-left">Payment</th>
+                          <th className="px-2 py-2 text-left">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(banquetInsights?.past ?? []).map((r) => {
+                          const badge = banquetPaymentBadge(r.totalAmount, r.paidSoFar, currencySymbol);
+                          return (
+                            <tr key={r.id} className="border-t border-bg-modal/40">
+                              <td className="px-2 py-2">{r.customerName}</td>
+                              <td className="px-2 py-2">{r.banquetName}</td>
+                              <td className="px-2 py-2">{r.startTime.slice(0, 10)}</td>
+                              <td className="px-2 py-2">{r.guestCount}</td>
+                              <td className={`px-2 py-2 ${badge.cls}`}>{badge.label}</td>
+                              <td className="px-2 py-2">{r.status}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
             </>
           )}
         </div>

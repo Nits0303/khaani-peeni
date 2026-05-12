@@ -10,7 +10,7 @@ import { orderTotalPaise } from "../lib/order-totals";
 import { emitFoodReadyAtPass, emitKotSent, emitOrderCancelled, emitOrderStatusChanged } from "../lib/order-events";
 import { checkPermission } from "../lib/permissions";
 import { recordSyncEventFromRequest } from "../lib/sync-event";
-import { emitToUser, getKitchenDisplaySocketCount } from "../socket/socket-registry";
+import { emitToUser, isKotDeliveryLikelyOk } from "../socket/socket-registry";
 
 const getUserId = (req: Request): number | null => {
   const raw = req.auth?.sub ? Number.parseInt(req.auth.sub, 10) : NaN;
@@ -152,7 +152,7 @@ export const registerOrdersSprint11Routes = (router: Router): void => {
       if (payload) {
         emitKotSent(payload);
       }
-      const kitchenOk = getKitchenDisplaySocketCount() > 0;
+      const kitchenOk = isKotDeliveryLikelyOk();
       db.update(kotBatches)
         .set({ deliveryStatus: kitchenOk ? "DELIVERED" : "QUEUED" })
         .where(eq(kotBatches.id, kotBatchId))
@@ -247,6 +247,15 @@ export const registerOrdersSprint11Routes = (router: Router): void => {
       row.tableId !== null
         ? db.select({ name: restaurantTables.name }).from(restaurantTables).where(eq(restaurantTables.id, row.tableId)).get()?.name ?? null
         : null;
+    const now = new Date().toISOString();
+    db.update(orders)
+      .set({
+        foodReadyNotifiedAt: row.foodReadyNotifiedAt ?? now,
+        updatedAt: now,
+      })
+      .where(eq(orders.id, orderId))
+      .run();
+
     emitFoodReadyAtPass({
       order_id: orderId,
       order_type: row.orderType,
@@ -255,5 +264,76 @@ export const registerOrdersSprint11Routes = (router: Router): void => {
       token_number: row.tokenNumber,
     });
     sendSuccess(res, { ok: true });
+  });
+
+  /**
+   * Per-item "Cooked — notify floor" — kitchen marks a single order_item as cooked.
+   * Sticky: never overwritten by subsequent KOTs being sent. Once set, the waiter view
+   * shows a permanent "Cooked" badge next to that line.
+   */
+  router.post("/:id/items/:itemId/food-ready", (req, res) => {
+    if (!checkPermission(req, res, "ACCESS_ORDERS")) {
+      return;
+    }
+    const orderId = Number.parseInt(req.params.id, 10);
+    const itemId = Number.parseInt(req.params.itemId, 10);
+    if (!Number.isInteger(orderId) || !Number.isInteger(itemId)) {
+      sendError(res, 400, "INVALID_ID", "Invalid order or item id.");
+      return;
+    }
+    const db = getDb();
+    const orderRow = db.select().from(orders).where(eq(orders.id, orderId)).get();
+    if (!orderRow) {
+      sendError(res, 404, "NOT_FOUND", "Order not found.");
+      return;
+    }
+    if (orderRow.status === "CANCELLED") {
+      sendError(res, 400, "INVALID_STATE", "Order is cancelled.");
+      return;
+    }
+    const item = db
+      .select()
+      .from(orderItems)
+      .where(and(eq(orderItems.id, itemId), eq(orderItems.orderId, orderId)))
+      .get();
+    if (!item) {
+      sendError(res, 404, "NOT_FOUND", "Order item not found.");
+      return;
+    }
+    if (item.isCancelled) {
+      sendError(res, 400, "INVALID_STATE", "Item is cancelled.");
+      return;
+    }
+    const now = new Date().toISOString();
+    if (!item.foodReadyNotifiedAt) {
+      db.update(orderItems)
+        .set({ foodReadyNotifiedAt: now })
+        .where(eq(orderItems.id, itemId))
+        .run();
+    }
+    const updated = db.select().from(orderItems).where(eq(orderItems.id, itemId)).get();
+
+    const tname =
+      orderRow.tableId !== null
+        ? db.select({ name: restaurantTables.name }).from(restaurantTables).where(eq(restaurantTables.id, orderRow.tableId)).get()?.name ?? null
+        : null;
+
+    // Stamp the order-level timestamp on the first item cooked (kept for legacy/analytics).
+    if (!orderRow.foodReadyNotifiedAt) {
+      db.update(orders).set({ foodReadyNotifiedAt: now, updatedAt: now }).where(eq(orders.id, orderId)).run();
+    }
+
+    emitFoodReadyAtPass({
+      order_id: orderId,
+      order_type: orderRow.orderType,
+      table_name: tname,
+      customer_name: orderRow.customerName,
+      token_number: orderRow.tokenNumber,
+    });
+    sendSuccess(res, {
+      ok: true,
+      order_item_id: itemId,
+      food_ready_notified_at: updated?.foodReadyNotifiedAt ?? now,
+    });
   });
 };

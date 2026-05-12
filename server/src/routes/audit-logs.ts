@@ -1,14 +1,26 @@
 import { Router } from "express";
+import type { Request } from "express";
 import { type SQL, and, desc, eq, inArray, like, or, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import { auditLogs, users } from "../db/schema";
 import { sendError, sendSuccess } from "../lib/api-response";
-import { checkPermission } from "../lib/permissions";
+import { checkAnyPermission } from "../lib/permissions";
+import { insertAuditLog } from "../lib/audit-log";
 
 const router = Router();
 
 const ACTION_CATEGORIES: Record<string, readonly string[]> = {
-  SETTINGS: ["OUTLET_CONFIG_UPDATED", "TABLE_CREATED", "TABLE_UPDATED", "TABLE_DELETED", "TABLE_DISABLED"],
+  SETTINGS: [
+    "OUTLET_CONFIG_UPDATED",
+    "TABLE_CREATED",
+    "TABLE_UPDATED",
+    "TABLE_DELETED",
+    "TABLE_DISABLED",
+    "LOYALTY_CONFIG_UPDATED",
+    "LOYALTY_DEAL_CREATED",
+    "LOYALTY_DEAL_UPDATED",
+    "LOYALTY_DEAL_DELETED",
+  ],
   STAFF: ["STAFF_CREATED", "STAFF_UPDATED", "STAFF_DEACTIVATED", "STAFF_REACTIVATED", "STAFF_PASSWORD_RESET"],
   ROLE: ["ROLE_CREATED", "ROLE_UPDATED", "ROLE_DELETED"],
   MENU: [
@@ -44,8 +56,18 @@ const ACTION_CATEGORIES: Record<string, readonly string[]> = {
     "CUSTOMER_CREATED",
     "CUSTOMER_UPDATED",
     "CUSTOMER_DELETED",
+    // Sprint 24 (revision) — per-order loyalty actions during order taking.
+    "LOYALTY_DEAL_APPLIED",
+    "LOYALTY_DEAL_REMOVED",
   ],
-  RECEIPT: ["RECEIPT_CREATED", "RECEIPT_VOIDED", "CONFLICT_RESOLVED"],
+  RECEIPT: [
+    "RECEIPT_CREATED",
+    "RECEIPT_GENERATED",
+    "RECEIPT_VOIDED",
+    "CONFLICT_RESOLVED",
+    // Sprint 24 (revision) — loyalty events live alongside receipts since they're per-bill side effects.
+    "LOYALTY_VOID_REVERSED",
+  ],
   STOCK: [
     "STOCK_ADDED",
     "STOCK_WASTAGE_LOGGED",
@@ -70,10 +92,30 @@ const ACTION_CATEGORIES: Record<string, readonly string[]> = {
     "COUPON_UPDATED",
     "COUPON_DELETED",
   ],
+  EXPORTS: [
+    "ANALYTICS_EXPORTED_CSV",
+    "ANALYTICS_EXPORTED_PDF",
+    "RECEIPT_DOWNLOADED_PDF",
+    "BANQUET_RECEIPT_DOWNLOADED_PDF",
+  ],
+};
+
+const ALLOWED_EXPORT_ACTIONS = new Set<string>([
+  "ANALYTICS_EXPORTED_CSV",
+  "ANALYTICS_EXPORTED_PDF",
+  "RECEIPT_DOWNLOADED_PDF",
+  "BANQUET_RECEIPT_DOWNLOADED_PDF",
+]);
+
+const ALLOWED_EXPORT_ENTITY_TYPES = new Set<string>(["analytics", "receipt", "banquet_receipt"]);
+
+const getUserId = (req: Request): number | null => {
+  const raw = req.auth?.sub ? Number.parseInt(req.auth.sub, 10) : NaN;
+  return Number.isFinite(raw) ? raw : null;
 };
 
 router.get("/", (req, res) => {
-  if (!checkPermission(req, res, "CAN_CONFIGURE_SETTINGS")) {
+  if (!checkAnyPermission(req, res, ["CAN_CONFIGURE_SETTINGS", "CAN_VIEW_AUDIT_LOGS"])) {
     return;
   }
   try {
@@ -168,6 +210,46 @@ router.get("/", (req, res) => {
   } catch (e) {
     console.error("[audit-logs]", e);
     sendError(res, 500, "SERVER_ERROR", "Something went wrong. Please try again.");
+  }
+});
+
+router.post("/export-event", (req, res) => {
+  if (!req.auth) {
+    sendError(res, 401, "UNAUTHORIZED", "Authentication required.");
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const action = typeof body.action === "string" ? body.action : "";
+  const entityType = typeof body.entity_type === "string" ? body.entity_type : "";
+  const newValue =
+    body.new_value && typeof body.new_value === "object" ? (body.new_value as Record<string, unknown>) : {};
+  const rawEntityId = body.entity_id;
+  const entityId =
+    typeof rawEntityId === "number" && Number.isInteger(rawEntityId) ? rawEntityId : null;
+
+  if (!ALLOWED_EXPORT_ACTIONS.has(action)) {
+    sendError(res, 400, "INVALID_ACTION", "Unknown export action.");
+    return;
+  }
+  if (!ALLOWED_EXPORT_ENTITY_TYPES.has(entityType)) {
+    sendError(res, 400, "INVALID_ENTITY_TYPE", "Unknown entity type.");
+    return;
+  }
+
+  try {
+    insertAuditLog({
+      userId: getUserId(req),
+      branchId: req.branch?.id ?? null,
+      action,
+      entityType,
+      entityId,
+      oldValue: null,
+      newValue,
+    });
+    sendSuccess(res, { ok: true });
+  } catch (e) {
+    console.error("[audit-logs:export-event]", e);
+    sendError(res, 500, "SERVER_ERROR", "Could not record export event.");
   }
 });
 

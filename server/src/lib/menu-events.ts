@@ -1,4 +1,4 @@
-import { emitToAll } from "../socket/socket-registry";
+import { emitToAll, emitToBranch } from "../socket/socket-registry";
 import { invalidatePosDataCache } from "./pos-menu-cache";
 import { recordSyncEvent } from "./sync-event";
 
@@ -16,15 +16,25 @@ export type MenuChangeType =
 export const emitMenuChanged = (
   entityType: MenuEntityType,
   entityId: number,
-  changeType: MenuChangeType
+  changeType: MenuChangeType,
+  branchId?: string | null
 ): void => {
-  invalidatePosDataCache();
+  if (branchId) {
+    invalidatePosDataCache(branchId);
+  } else {
+    invalidatePosDataCache();
+  }
   const payload = {
     entity_type: entityType,
     entity_id: entityId,
     change_type: changeType,
+    branch_id: branchId ?? null,
   };
-  emitToAll("MENU_CHANGED", payload);
+  if (branchId) {
+    emitToBranch(branchId, "MENU_CHANGED", payload);
+  } else {
+    emitToAll("MENU_CHANGED", payload);
+  }
   /* Sprint 18 — sync pipeline */
   recordSyncEvent({
     eventType: "MENU_CHANGED",

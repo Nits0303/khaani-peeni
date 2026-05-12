@@ -1,37 +1,63 @@
+@import "react-day-picker/style.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --bg-page: #302e30;
-  --bg-card: #3c393c;
-  --bg-modal: #535053;
-  --fg-white: #ffffff;
-  --fg-muted: #bbbbbb;
-  --accent: #e87c6c;
-  --fg-blue: #7ec8e3;
-  --fg-green: #7ed99f;
-  --fg-yellow: #f0d080;
-  --fg-red: #f07070;
-  --background: 300 2% 19%;
-  --foreground: 0 0% 100%;
-  --card: 300 2% 24%;
-  --card-foreground: 0 0% 100%;
-  --popover: 300 2% 33%;
-  --popover-foreground: 0 0% 100%;
-  --primary: 9 73% 67%;
+  /* ─── BACKGROUNDS ─── */
+  --bg-page: #f4f3f0;          /* warm off-white, not stark/bright */
+  --bg-card: #ffffffc9;
+  --bg-modal: #fafaf8;
+
+  /* ─── CONSISTENT TEXT (fixes header color mismatch) ─── */
+  /* ALL card titles, page headers, subheaders → same color */
+  --text-heading: #1c1c1e;
+  --text-body: #3a3a3c;
+  --fg-white: var(--text-heading);
+  --fg-muted: #6e6e73;
+
+  /* ─── NEW ACCENT — warm indigo (complements off-white) ─── */
+  --accent: #d24343cf;
+  --fg-blue: #d24343cf;
+  --fg-green: #d24343cf;         /* success/status only */
+  --fg-yellow: #d24343cf;      /* warning only */
+  --fg-red: #d24343cf;         /* error/destructive only */
+
+  /* ─── TOGGLES ─── */
+  --toggle-active-bg: #4f46e5; /* replaces ugly green */
+  --toggle-inactive-bg: #d1d5db;
+  --toggle-thumb: #ffffff;
+
+  /* ─── GRAPH FIXES ─── */
+  --chart-label-color: #374151; /* visible on white cards */
+  --chart-grid-color: #e5e7eb;
+  --chart-bar-primary: #4f46e5;
+  --chart-bar-secondary: #a5b4fc;
+  --chart-line-1: #d24343cf;
+  --chart-line-2: #1cab7e9f;
+  --chart-line-3: #d97706;
+
+  /* ─── SHADCN / HSL TOKENS ─── */
+  --background: 40 14% 95%;
+  --foreground: 240 5% 11%;
+  --card: 0 0% 100%;
+  --card-foreground: 240 5% 11%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 240 5% 11%;
+  --primary: 245 75% 59%;
   --primary-foreground: 0 0% 100%;
-  --secondary: 300 2% 24%;
-  --secondary-foreground: 0 0% 100%;
-  --muted: 300 2% 24%;
-  --muted-foreground: 0 0% 73%;
-  --accent-system: 9 73% 67%;
+  --secondary: 40 10% 93%;
+  --secondary-foreground: 240 5% 11%;
+  --muted: 40 10% 93%;
+  --muted-foreground: 240 4% 43%;
+  --accent-system: 245 75% 59%;
   --accent-system-foreground: 0 0% 100%;
-  --destructive: 0 79% 69%;
+  --destructive: 0 72% 51%;
   --destructive-foreground: 0 0% 100%;
-  --border: 300 2% 34%;
-  --input: 300 2% 34%;
-  --ring: 9 73% 67%;
+  --border: 40 8% 88%;
+  --input: 40 8% 88%;
+  --ring: 245 75% 59%;
   --radius: 0.5rem;
 }
 
@@ -48,6 +74,214 @@
   #root {
     @apply min-h-screen;
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * Hide scrollbars everywhere while keeping scroll functionality.      *
+ * Only the visible scrollbar track and thumb are hidden — all         *
+ * scrolling (wheel, trackpad, touch drag, programmatic) still works.  *
+ * ------------------------------------------------------------------ */
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+}
+
+/* ------------------------------------------------------------------ *
+ * react-day-picker (v10) — theme overrides                            *
+ * ------------------------------------------------------------------ */
+.kp-calendar {
+  --rdp-accent-color: var(--accent);
+  --rdp-accent-background-color: rgba(232, 124, 108, 0.22);
+  --rdp-day-height: 36px;
+  --rdp-day-width: 36px;
+  --rdp-day_button-height: 32px;
+  --rdp-day_button-width: 32px;
+  --rdp-day_button-border-radius: 6px;
+  --rdp-disabled-opacity: 0.35;
+  --rdp-outside-opacity: 0.30;
+  --rdp-today-color: var(--accent);
+  --rdp-weekday-opacity: 1;
+  --rdp-weekday-padding: 6px 0;
+  --rdp-weekday-text-align: center;
+  --rdp-selected-border: 0;
+  --rdp-range_middle-background-color: rgba(232, 124, 108, 0.22);
+  --rdp-range_middle-color: var(--fg-white);
+  --rdp-nav-height: 32px;
+  --rdp-months-gap: 1.5rem;
+  color: var(--fg-white);
+  background: transparent;
+  font-size: 13px;
+}
+
+.kp-calendar .rdp-months {
+  gap: 1.5rem;
+}
+
+.kp-calendar .rdp-month_caption,
+.kp-calendar .rdp-caption_label {
+  color: var(--fg-white);
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.kp-calendar .rdp-nav button,
+.kp-calendar .rdp-button_previous,
+.kp-calendar .rdp-button_next {
+  background: var(--bg-modal);
+  color: var(--fg-muted);
+  border-radius: 6px;
+  border: none;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.kp-calendar .rdp-nav button:hover:not([disabled]),
+.kp-calendar .rdp-button_previous:hover:not([disabled]),
+.kp-calendar .rdp-button_next:hover:not([disabled]) {
+  background: var(--accent);
+  color: #fff;
+}
+
+.kp-calendar .rdp-nav button:focus-visible,
+.kp-calendar .rdp-day_button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.kp-calendar .rdp-weekday {
+  color: var(--fg-muted);
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  font-weight: 500;
+  opacity: 1;
+}
+
+.kp-calendar .rdp-day_button {
+  color: var(--fg-white);
+  border: none;
+  border-radius: 6px;
+  transition: background 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+
+.kp-calendar .rdp-day_button:hover:not([disabled]) {
+  background: var(--bg-modal);
+}
+
+.kp-calendar .rdp-today:not(.rdp-selected) .rdp-day_button {
+  background: var(--bg-modal);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--fg-white);
+}
+
+.kp-calendar .rdp-selected .rdp-day_button,
+.kp-calendar .rdp-day_button[aria-pressed="true"] {
+  background: var(--accent) !important;
+  color: #fff !important;
+  font-weight: 600;
+}
+
+.kp-calendar .rdp-outside .rdp-day_button {
+  color: var(--fg-muted);
+  opacity: 0.35;
+}
+
+.kp-calendar .rdp-disabled .rdp-day_button {
+  color: var(--fg-muted);
+  opacity: 0.30;
+  cursor: not-allowed;
+}
+
+.kp-calendar .rdp-range_middle {
+  background: rgba(232, 124, 108, 0.22);
+}
+.kp-calendar .rdp-range_middle .rdp-day_button {
+  background: transparent !important;
+  color: var(--fg-white) !important;
+  border-radius: 0;
+}
+
+.kp-calendar .rdp-range_start {
+  background: linear-gradient(to right, transparent 50%, rgba(232, 124, 108, 0.22) 50%);
+}
+.kp-calendar .rdp-range_end {
+  background: linear-gradient(to right, rgba(232, 124, 108, 0.22) 50%, transparent 50%);
+}
+.kp-calendar .rdp-range_start.rdp-range_end {
+  background: transparent;
+}
+.kp-calendar .rdp-range_start .rdp-day_button,
+.kp-calendar .rdp-range_end .rdp-day_button {
+  background: var(--accent) !important;
+  color: #fff !important;
+  font-weight: 600;
+}
+
+.kp-calendar .rdp-month_grid {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+/* Month / year caption dropdowns ---------------------------------- */
+.kp-calendar .rdp-dropdowns,
+.kp-calendar .rdp-dropdown_root {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kp-calendar .rdp-dropdown_root {
+  position: relative;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--bg-modal);
+  transition: background 150ms ease;
+}
+.kp-calendar .rdp-dropdown_root:hover {
+  background: var(--accent);
+}
+.kp-calendar .rdp-dropdown_root:hover .rdp-caption_label {
+  color: #fff;
+}
+.kp-calendar .rdp-dropdown_root .rdp-caption_label {
+  color: var(--fg-white);
+  font-weight: 600;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.kp-calendar .rdp-dropdown {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  color: transparent;
+  border: none;
+  cursor: pointer;
+  font-size: 13px;
+  color-scheme: dark;
+}
+.kp-calendar .rdp-dropdown:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+/* Native option popup — Chromium honours these in Electron. */
+.kp-calendar .rdp-dropdown option {
+  background: var(--bg-card);
+  color: var(--fg-white);
+  font-weight: 500;
+}
+.kp-calendar .rdp-dropdown option:checked,
+.kp-calendar .rdp-dropdown option:hover {
+  background: var(--accent);
+  color: #fff;
 }
 
 @layer utilities {

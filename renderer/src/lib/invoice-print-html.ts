@@ -28,12 +28,14 @@ export interface InvoicePrintPayload {
     unit_price_paise: number;
     line_total_paise: number;
     is_taxable: boolean;
+    is_loyalty_reward?: boolean;
     modifiers: { name: string; qty: number; price_each_paise: number }[];
   }[];
   calc: {
     subtotal_paise: number;
     discount_amount_paise: number;
     tax_amount_paise: number;
+    loyalty_gst_amount_paise?: number;
     gst_percent_display: number;
     additional_charges_amount_paise: number;
     charge_breakdown: { id: number; name: string; amount_paise: number }[];
@@ -45,6 +47,11 @@ export interface InvoicePrintPayload {
   payment_status: string;
   served_by_name: string | null;
   billed_by_name: string | null;
+  loyalty?: {
+    points_earned: number;
+    points_deducted: number;
+    new_balance: number | null;
+  };
   /** Optional banner: VOID, REVISED, or ORIGINAL (superseded version print). */
   invoice_state_label?: string | null;
 }
@@ -93,7 +100,7 @@ export const buildThermalInvoiceDocumentHtml = (p: InvoicePrintPayload): string 
   );
   for (const line of p.lines) {
     sn += 1;
-    const name = `${line.item_name} (${line.variant_name})`;
+    const name = `${line.item_name}${line.is_loyalty_reward ? " (Loyalty Deal)" : ""} (${line.variant_name})`;
     itemRows.push(
       `<div style="display:flex;font-size:10px;margin-top:4px;">
         <span style="width:18px;">${sn}</span><span style="flex:1;word-break:break-word;">${esc(name)}</span>
@@ -124,6 +131,11 @@ export const buildThermalInvoiceDocumentHtml = (p: InvoicePrintPayload): string 
       `<div style="display:flex;justify-content:space-between;font-size:11px;"><span>GST (${gstRateLabel}%)</span><span>${formatMoney(sym, p.calc.tax_amount_paise)}</span></div>`
     );
   }
+  if ((p.calc.loyalty_gst_amount_paise ?? 0) > 0) {
+    totals.push(
+      `<div style="display:flex;justify-content:space-between;font-size:10px;color:#555;"><span>GST on Loyalty Items</span><span>${formatMoney(sym, p.calc.loyalty_gst_amount_paise ?? 0)}</span></div>`
+    );
+  }
   if (p.calc.discount_amount_paise > 0) {
     totals.push(
       `<div style="display:flex;justify-content:space-between;font-size:11px;color:#15803d;"><span>Discount${p.discount_label ? ` (${esc(p.discount_label)})` : ""}</span><span>-${formatMoney(sym, p.calc.discount_amount_paise).slice(1)}</span></div>`
@@ -147,6 +159,11 @@ export const buildThermalInvoiceDocumentHtml = (p: InvoicePrintPayload): string 
   totals.push(
     `<div style="display:flex;justify-content:space-between;font-size:14px;font-weight:bold;margin-top:6px;"><span>TOTAL</span><span>${formatMoney(sym, p.calc.final_total_paise)}</span></div>`
   );
+  if (p.loyalty && (p.loyalty.points_deducted > 0 || p.loyalty.points_earned > 0)) {
+    totals.push(
+      `<div style="font-size:10px;margin-top:6px;text-align:center;">Points deducted: ${p.loyalty.points_deducted} | Points earned: ${p.loyalty.points_earned} | New balance: ${p.loyalty.new_balance ?? "—"} pts</div>`
+    );
+  }
 
   const stateBanner =
     p.invoice_state_label && p.invoice_state_label.trim()

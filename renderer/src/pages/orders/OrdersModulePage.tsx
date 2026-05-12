@@ -1,24 +1,34 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
-import { ShoppingBag, Truck } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { LayoutGrid, ShoppingBag, Truck } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { ApiError, apiGet, apiPost, apiPut } from "@renderer/lib/api";
 import type { CustomFieldDef } from "@renderer/lib/custom-fields";
 import { normalizeCustomFieldValues } from "@renderer/lib/custom-fields";
 import { formatMoney } from "@renderer/lib/format-money";
+import {
+  PHONE_VALIDATION_MESSAGE,
+  isValidPhone,
+  normalizePhoneDigits,
+} from "@renderer/lib/phone-validation";
+import { formatTableLabel } from "@renderer/lib/format-table-name";
 import { ensureRealtimeConnected, subscribeRealtimeEvent } from "@renderer/lib/realtime";
 import { useAuthStore } from "@renderer/stores/auth-store";
 import { OrderCustomerCaptureModal } from "@renderer/pages/orders/OrderCustomerCaptureModal";
+import { cn } from "@renderer/lib/utils";
 import { useCustomersStore, type CustomerSearchHit } from "@renderer/stores/customers-store";
 import { useOrdersStore } from "@renderer/stores/orders-store";
 import { useSettingsStore } from "@renderer/stores/settings-store";
 import { useToast } from "@renderer/hooks/useToast";
+import { FloorPlanStage } from "@renderer/components/floor-plan/FloorPlanStage";
+import type { InfrastructureLayoutResponse, LayoutFloor } from "@renderer/lib/infrastructure-layout-types";
 import { KitchenView } from "@renderer/pages/orders/KitchenView";
 import { PosOrderMenuView } from "@renderer/pages/orders/PosOrderMenuView";
 import { formatHeldAgo, formatRunningElapsed } from "@renderer/pages/orders/elapsed-format";
 import { HistoryTab } from "@renderer/pages/orders/HistoryTab";
 import { OrderDetailPanel } from "@renderer/pages/orders/OrderDetailPanel";
+import { ReservationsTab } from "@renderer/pages/orders/ReservationsTab";
 import { orderStatusBadge } from "@renderer/lib/order-status-badge";
 import * as Dialog from "@radix-ui/react-dialog";
 
@@ -53,7 +63,7 @@ interface TableRow {
   isOccupied: boolean;
 }
 
-type OrdersTab = "ALL" | "TAKEAWAY" | "DELIVERY" | "TABLES" | "HISTORY" | "KITCHEN";
+type OrdersTab = "ALL" | "TAKEAWAY" | "DELIVERY" | "RESERVATIONS" | "HISTORY" | "KITCHEN";
 
 const ACTIVE = new Set(["PENDING", "IN_PROCESS", "COMPLETED", "BILLED"]);
 
@@ -61,13 +71,20 @@ const hasPersistedLines = (o: OrderRow): boolean =>
   typeof o.line_count === "number" ? o.line_count > 0 : o.total_paise > 0;
 
 export const OrdersModulePage = (): JSX.Element => {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const token = useAuthStore((s) => s.token);
   const permissions = useAuthStore((s) => s.permissions);
+  const user = useAuthStore((s) => s.user);
   const { showError, showSuccess } = useToast();
   const currencySymbol = useSettingsStore((s) => s.outlet.currencySymbol ?? "₹");
   const businessType = useSettingsStore((s) => s.outlet.businessType ?? "DINE_IN");
+  const businessTypes = useSettingsStore((s) => s.outlet.businessTypes);
   const timezone = useSettingsStore((s) => s.outlet.timezone ?? undefined);
+  const enabledTypes = businessTypes.length > 0 ? businessTypes : [businessType];
+  const hasDineIn = enabledTypes.includes("DINE_IN");
+  const hasTakeaway = enabledTypes.includes("QSR") || enabledTypes.includes("TAKEAWAY");
+  const hasDelivery = enabledTypes.includes("CLOUD_KITCHEN") || enabledTypes.includes("DELIVERY") || hasTakeaway;
 
   const canCreate = permissions.includes("CAN_CREATE_ORDER");
   const canSendKot = permissions.includes("CAN_SEND_KOT");
@@ -87,14 +104,27 @@ export const OrdersModulePage = (): JSX.Element => {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [tables, setTables] = useState<TableRow[]>([]);
-  const [orderCustomFields, setOrderCustomFields] = useState<CustomFieldDef[]>([]);
-
   const [takeawayOpen, setTakeawayOpen] = useState(false);
   const [deliveryOpen, setDeliveryOpen] = useState(false);
   const [qsrOpen, setQsrOpen] = useState(false);
   const [resumeOpen, setResumeOpen] = useState(false);
   const [resumeTarget, setResumeTarget] = useState<OrderRow | null>(null);
   const [tablePickerId, setTablePickerId] = useState<number | null>(null);
+  const [layout, setLayout] = useState<InfrastructureLayoutResponse | null>(null);
+  const [activeFloorId, setActiveFloorId] = useState<number | null>(null);
+  type ReservedInfo = {
+    id: number;
+    guest_name: string;
+    start_time: string;
+    duration_minutes: number;
+    party_size: number;
+    table_id: number;
+    status: string;
+  };
+  const [reservedTableMap, setReservedTableMap] = useState<Map<number, ReservedInfo>>(
+    () => new Map()
+  );
+  const [reservationsServiceDate, setReservationsServiceDate] = useState<string>("");
   const [captureDineIn, setCaptureDineIn] = useState<{
     tableId: number;
     tableName: string;
@@ -102,7 +132,8 @@ export const OrdersModulePage = (): JSX.Element => {
     replaceOrderId?: number;
   } | null>(null);
 
-  const showTablesTab = businessType === "DINE_IN";
+  const showTablesTab = hasDineIn;
+  const canBookBanquet = (user?.roleName ?? "").toLowerCase() === "admin" || (user?.roleName ?? "").toLowerCase() === "manager";
 
   const fetchOrders = useCallback(async (): Promise<void> => {
     if (!token) {
@@ -128,22 +159,86 @@ export const OrdersModulePage = (): JSX.Element => {
     }
   }, [token]);
 
-  const fetchOrderCustomFields = useCallback(async (): Promise<void> => {
-    if (!token) {
+  const fetchLayout = useCallback(async (): Promise<void> => {
+    if (!token || !showTablesTab) {
       return;
     }
     try {
-      const data = await apiGet<CustomFieldDef[]>("/api/settings/custom-fields?applies_to=ORDER", token);
-      setOrderCustomFields(Array.isArray(data) ? data : []);
+      const data = await apiGet<InfrastructureLayoutResponse>("/api/infrastructure/layout", token);
+      setLayout(data);
+      setActiveFloorId((prev) => {
+        if (prev != null && data.floors.some((f) => f.id === prev)) {
+          return prev;
+        }
+        return data.floors[0]?.id ?? null;
+      });
     } catch {
-      setOrderCustomFields([]);
+      /* non-fatal */
     }
-  }, [token]);
+  }, [token, showTablesTab]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  const fetchActiveReservations = useCallback(async (): Promise<void> => {
+    if (!token || !showTablesTab) return;
+    try {
+      const res = await apiGet<{
+        reservations: {
+          id: number;
+          guest_name: string;
+          start_time: string;
+          duration_minutes: number;
+          party_size: number;
+          table_id: number | null;
+          status: string;
+        }[];
+        today: string;
+      }>("/api/reservations/active-today", token);
+      const map = new Map<number, ReservedInfo>();
+      const list = res.reservations ?? [];
+      for (const r of list) {
+        if (!r.table_id) continue;
+        if (r.status === "CANCELLED" || r.status === "NO_SHOW" || r.status === "COMPLETED") continue;
+        map.set(r.table_id, {
+          id: r.id,
+          guest_name: r.guest_name,
+          start_time: r.start_time,
+          duration_minutes: r.duration_minutes,
+          party_size: r.party_size,
+          table_id: r.table_id,
+          status: r.status,
+        });
+      }
+      setReservedTableMap(map);
+      setReservationsServiceDate(res.today ?? "");
+    } catch {
+      /* non-fatal */
+    }
+  }, [token, showTablesTab]);
+
+  useEffect(() => {
+    void fetchActiveReservations();
+    const id = window.setInterval(() => {
+      void fetchActiveReservations();
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [fetchActiveReservations]);
+
+  useEffect(() => {
+    ensureRealtimeConnected();
+    const refresh = (): void => {
+      void fetchActiveReservations();
+    };
+    const offs = [
+      subscribeRealtimeEvent("RESERVATION_CREATED", refresh),
+      subscribeRealtimeEvent("RESERVATION_UPDATED", refresh),
+      subscribeRealtimeEvent("RESERVATION_CANCELLED", refresh),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [fetchActiveReservations]);
 
   useEffect(() => {
     const raw = searchParams.get("history_order_id");
@@ -176,20 +271,25 @@ export const OrdersModulePage = (): JSX.Element => {
     }
     const parsed = Number.parseInt(tableIdQ, 10);
     if (Number.isInteger(parsed)) {
-      setTab("TABLES");
+      setTab("ALL");
     }
   }, [searchParams, showTablesTab]);
 
   useEffect(() => {
-    void fetchOrders();
-    void fetchTables();
-  }, [fetchOrders, fetchTables]);
+    if (tab === "TAKEAWAY" && !hasTakeaway) {
+      setTab("ALL");
+      return;
+    }
+    if (tab === "DELIVERY" && !hasDelivery) {
+      setTab("ALL");
+    }
+  }, [tab, hasTakeaway, hasDelivery]);
 
   useEffect(() => {
-    if (takeawayOpen || deliveryOpen || qsrOpen || captureDineIn != null) {
-      void fetchOrderCustomFields();
-    }
-  }, [takeawayOpen, deliveryOpen, qsrOpen, captureDineIn, fetchOrderCustomFields]);
+    void fetchOrders();
+    void fetchTables();
+    void fetchLayout();
+  }, [fetchOrders, fetchTables, fetchLayout]);
 
   useEffect(() => {
     return () => {
@@ -203,30 +303,23 @@ export const OrdersModulePage = (): JSX.Element => {
   /** Sprint 18 — socket audit: keep floor / tables in sync with server emits. */
   useEffect(() => {
     ensureRealtimeConnected();
-    const off1 = subscribeRealtimeEvent("ORDER_CREATED", () => {
+    const refresh = (): void => {
       void fetchOrders();
       void fetchTables();
+      void fetchLayout();
+    };
+    const off1 = subscribeRealtimeEvent("ORDER_CREATED", refresh);
+    const off2 = subscribeRealtimeEvent("ORDER_STATUS_CHANGED", refresh);
+    const off3 = subscribeRealtimeEvent("RECEIPT_GENERATED", refresh);
+    const off4 = subscribeRealtimeEvent("ORDER_CANCELLED", refresh);
+    const off5 = subscribeRealtimeEvent("ITEM_ADDED", refresh);
+    const off6 = subscribeRealtimeEvent("ORDER_COMPLETED", refresh);
+    const off7 = subscribeRealtimeEvent("INFRASTRUCTURE_UPDATED", () => {
+      void fetchLayout();
     });
-    const off2 = subscribeRealtimeEvent("ORDER_STATUS_CHANGED", () => {
-      void fetchOrders();
-      void fetchTables();
-    });
-    const off3 = subscribeRealtimeEvent("RECEIPT_GENERATED", () => {
-      void fetchOrders();
-      void fetchTables();
-    });
-    const off4 = subscribeRealtimeEvent("ORDER_CANCELLED", () => {
-      void fetchOrders();
-      void fetchTables();
-    });
-    const off5 = subscribeRealtimeEvent("ITEM_ADDED", () => {
-      void fetchOrders();
-      void fetchTables();
-    });
-    const off6 = subscribeRealtimeEvent("ORDER_COMPLETED", () => {
-      void fetchOrders();
-      void fetchTables();
-    });
+    const off8 = subscribeRealtimeEvent("BANQUET_UPDATED", refresh);
+    const off9 = subscribeRealtimeEvent("TABLES_MERGED", refresh);
+    const off10 = subscribeRealtimeEvent("TABLES_DETACHED", refresh);
     return () => {
       off1();
       off2();
@@ -234,8 +327,12 @@ export const OrdersModulePage = (): JSX.Element => {
       off4();
       off5();
       off6();
+      off7();
+      off8();
+      off9();
+      off10();
     };
-  }, [fetchOrders, fetchTables]);
+  }, [fetchOrders, fetchTables, fetchLayout]);
 
   const ordersByTable = useMemo(() => {
     const m = new Map<number, OrderRow[]>();
@@ -252,6 +349,70 @@ export const OrdersModulePage = (): JSX.Element => {
     }
     return m;
   }, [orders]);
+
+  const activeFloor = useMemo((): LayoutFloor | null => {
+    if (!layout || activeFloorId === null) {
+      return null;
+    }
+    return layout.floors.find((f) => f.id === activeFloorId) ?? null;
+  }, [layout, activeFloorId]);
+
+  /**
+   * A table is "reservation-locked" when:
+   *   - a non-cancelled reservation is on file for today, AND
+   *   - we are within 15 minutes of (or past) the reservation's start time, AND
+   *   - the reservation isn't already linked to an active order on the table
+   *     (once "Start Order" has been hit from the Reservations tab, the order
+   *      itself keeps the table occupied through to billing).
+   *
+   * The set is recomputed every time `nowMs` ticks (1 s) so the lock window
+   * engages live without needing an explicit refetch.
+   */
+  const lockedReservedTableIds = useMemo(() => {
+    const locked = new Set<number>();
+    if (!reservationsServiceDate || reservedTableMap.size === 0) {
+      return locked;
+    }
+    for (const [tableId, r] of reservedTableMap) {
+      const hasActiveOrder = (ordersByTable.get(tableId) ?? []).some((o) =>
+        ACTIVE.has(o.status)
+      );
+      if (hasActiveOrder) {
+        continue;
+      }
+      // ARRIVED + LATE are already in-progress and always lock the table even
+      // if Start Order hasn't materialised an order yet.
+      if (r.status === "ARRIVED" || r.status === "LATE") {
+        locked.add(tableId);
+        continue;
+      }
+      if (r.status !== "PENDING" && r.status !== "CONFIRMED") {
+        continue;
+      }
+      const startMs = Date.parse(`${reservationsServiceDate}T${r.start_time}`);
+      if (!Number.isFinite(startMs)) {
+        continue;
+      }
+      const lockFromMs = startMs - 15 * 60_000;
+      const lockUntilMs = startMs + r.duration_minutes * 60_000;
+      if (nowMs >= lockFromMs && nowMs <= lockUntilMs) {
+        locked.add(tableId);
+      }
+    }
+    return locked;
+  }, [reservedTableMap, reservationsServiceDate, nowMs, ordersByTable]);
+
+  const reservationLabelMap = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const [tid, r] of reservedTableMap) {
+      const lockTag = lockedReservedTableIds.has(tid) ? " · LOCKED" : "";
+      m.set(
+        tid,
+        `${r.guest_name} · ${r.start_time} (${r.duration_minutes}m) · ${r.party_size} pax${lockTag}`
+      );
+    }
+    return m;
+  }, [reservedTableMap, lockedReservedTableIds]);
 
   const openPosFromOrder = useCallback(
     (o: OrderRow): void => {
@@ -278,6 +439,14 @@ export const OrdersModulePage = (): JSX.Element => {
     (tableId: number, tableName: string): void => {
       const list = (ordersByTable.get(tableId) ?? []).filter((o) => ACTIVE.has(o.status));
       if (list.length === 0) {
+        if (lockedReservedTableIds.has(tableId)) {
+          const r = reservedTableMap.get(tableId);
+          const who = r ? `${r.guest_name} at ${r.start_time}` : "an upcoming reservation";
+          showError(
+            `${tableName} is reserved for ${who}. Open it from the Reservations tab — Start Order.`
+          );
+          return;
+        }
         if (!token || !canCreate) {
           return;
         }
@@ -306,7 +475,19 @@ export const OrdersModulePage = (): JSX.Element => {
       }
       openOrderDetail({ ...single, table_name: single.table_name ?? tableName });
     },
-    [ordersByTable, token, canCreate, fetchOrders, openPosFromOrder, openOrderDetail, showError, showSuccess, setCaptureDineIn]
+    [
+      ordersByTable,
+      lockedReservedTableIds,
+      reservedTableMap,
+      token,
+      canCreate,
+      fetchOrders,
+      openPosFromOrder,
+      openOrderDetail,
+      showError,
+      showSuccess,
+      setCaptureDineIn,
+    ]
   );
 
   const tableVisual = (tableId: number): "available" | "active" | "billing" => {
@@ -353,7 +534,6 @@ export const OrdersModulePage = (): JSX.Element => {
               { id: "ALL" as const, label: "ALL" },
               { id: "TAKEAWAY" as const, label: "TAKEAWAY" },
               { id: "DELIVERY" as const, label: "DELIVERY" },
-              ...(showTablesTab ? [{ id: "TABLES" as const, label: "TABLES" }] : []),
               { id: "HISTORY" as const, label: "HISTORY" },
               { id: "KITCHEN" as const, label: "KITCHEN" },
             ] as const
@@ -373,7 +553,7 @@ export const OrdersModulePage = (): JSX.Element => {
             </button>
           ))}
         </nav>
-        <div className="min-h-0 min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <OrderDetailPanel
             orderId={ordersDetail.orderId}
             mode={ordersDetail.kind}
@@ -413,16 +593,16 @@ export const OrdersModulePage = (): JSX.Element => {
 
   const subNavItems: { id: OrdersTab; label: string }[] = [
     { id: "ALL", label: "ALL" },
-    { id: "TAKEAWAY", label: "TAKEAWAY" },
-    { id: "DELIVERY", label: "DELIVERY" },
-    ...(showTablesTab ? [{ id: "TABLES" as const, label: "TABLES" }] : []),
+    ...(hasTakeaway ? [{ id: "TAKEAWAY" as const, label: "TAKEAWAY" }] : []),
+    ...(hasDelivery ? [{ id: "DELIVERY" as const, label: "DELIVERY" }] : []),
+    { id: "RESERVATIONS", label: "RESERVATIONS" },
     { id: "HISTORY", label: "HISTORY" },
     { id: "KITCHEN", label: "KITCHEN" },
   ];
 
   const takeawayList = orders.filter((o) => o.order_type === "TAKEAWAY" && ACTIVE.has(o.status));
   const deliveryList = orders.filter((o) => o.order_type === "DELIVERY" && ACTIVE.has(o.status));
-  const qsrOrders = businessType === "QSR" ? takeawayList : [];
+  const qsrOrders = hasTakeaway ? takeawayList : [];
 
   return (
     <div className="flex min-h-0 flex-1 gap-4">
@@ -441,16 +621,18 @@ export const OrdersModulePage = (): JSX.Element => {
         ))}
       </nav>
 
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto rounded-xl bg-bg-page p-1">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-bg-page p-1">
         {tab === "HISTORY" ? (
           <HistoryTab
             token={token}
             currencySymbol={currencySymbol}
             onOpenOrder={(id) => setOrdersDetail({ kind: "history", orderId: id })}
           />
+        ) : tab === "RESERVATIONS" ? (
+          <ReservationsTab />
         ) : tab === "KITCHEN" ? (
           <KitchenView nowMs={nowMs} />
-        ) : tab === "TAKEAWAY" ? (
+        ) : tab === "TAKEAWAY" && hasTakeaway ? (
           <OrderCardsGrid
             orders={takeawayList}
             nowMs={nowMs}
@@ -458,7 +640,7 @@ export const OrdersModulePage = (): JSX.Element => {
             onOpen={(o) => openOrderDetail(o)}
             variant="takeaway"
           />
-        ) : tab === "DELIVERY" ? (
+        ) : tab === "DELIVERY" && hasDelivery ? (
           <OrderCardsGrid
             orders={deliveryList}
             nowMs={nowMs}
@@ -466,18 +648,81 @@ export const OrdersModulePage = (): JSX.Element => {
             onOpen={(o) => openOrderDetail(o)}
             variant="delivery"
           />
-        ) : tab === "TABLES" && showTablesTab ? (
-          <TablesOnlyGrid
-            tables={tables}
-            ordersByTable={ordersByTable}
-            nowMs={nowMs}
-            tableVisual={tableVisual}
-            onTableClick={(t) => tryOpenTableOrder(t.id, t.name)}
-            heldAtByOrderId={heldAtByOrderId}
-          />
+        ) : tab === "ALL" && showTablesTab ? (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+            <div className="overflow-x-auto py-4">
+              <div className="flex w-max min-w-full flex-nowrap gap-3">
+                {hasDineIn ? (
+                  <button
+                    type="button"
+                    className="flex h-12 min-w-[148px] items-center gap-2.5 rounded-lg border-[1.5px] border-accent bg-[rgba(232,124,108,0.12)] px-4 text-fg-white transition-colors hover:bg-[rgba(232,124,108,0.12)]"
+                  >
+                    <LayoutGrid className="h-[18px] w-[18px] text-accent" />
+                    <span className="text-[13px] font-medium text-fg-white">Dine In</span>
+                  </button>
+                ) : null}
+                {hasTakeaway ? (
+                  <button
+                    type="button"
+                    className="flex h-12 min-w-[148px] items-center gap-2.5 rounded-lg border-[1.5px] border-dashed border-accent bg-transparent px-4 text-fg-white transition-colors hover:bg-[rgba(232,124,108,0.08)]"
+                    onClick={() => setTakeawayOpen(true)}
+                  >
+                    <ShoppingBag className="h-[18px] w-[18px] text-accent" />
+                    <span className="text-[13px] font-medium text-fg-white">New Takeaway</span>
+                  </button>
+                ) : null}
+                {hasDelivery ? (
+                  <button
+                    type="button"
+                    className="flex h-12 min-w-[148px] items-center gap-2.5 rounded-lg border-[1.5px] border-dashed border-accent bg-transparent px-4 text-fg-white transition-colors hover:bg-[rgba(232,124,108,0.08)]"
+                    onClick={() => setDeliveryOpen(true)}
+                  >
+                    <Truck className="h-[18px] w-[18px] text-accent" />
+                    <span className="text-[13px] font-medium text-fg-white">New Delivery</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div className="flex h-11 shrink-0 items-end gap-1 overflow-x-auto border-b border-bg-modal pb-px">
+              {(layout?.floors ?? []).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={cn(
+                    "shrink-0 rounded-t-md px-4 py-2 text-sm font-medium transition-colors",
+                    f.id === activeFloorId ? "bg-fg-red text-fg-white" : "text-fg-muted hover:bg-bg-modal/50"
+                  )}
+                  onClick={() => setActiveFloorId(f.id)}
+                >
+                  {f.name}
+                </button>
+              ))}
+            </div>
+            <FloorPlanStage
+              floor={activeFloor}
+              onTableClick={(id, name) => tryOpenTableOrder(id, name)}
+              onBanquetClick={(id) => {
+                if (!canBookBanquet) {
+                  return;
+                }
+                navigate(`/orders/banquet/${id}/book`);
+              }}
+              loadBanquetBookings={async (banquetId) => {
+                const data = await apiGet<{ bookings: { startTime: string; endTime: string }[] }>(
+                  `/api/banquets/${banquetId}/bookings`,
+                  token
+                );
+                return (data.bookings ?? []).map((b) => ({ start_time: b.startTime, end_time: b.endTime }));
+              }}
+              reservedTableMap={reservationLabelMap}
+              lockedReservedTableIds={lockedReservedTableIds}
+            />
+          </div>
         ) : (
           <AllSectionGrid
             businessType={businessType}
+            hasTakeaway={hasTakeaway}
+            hasDelivery={hasDelivery}
             tables={tables}
             ordersByTable={ordersByTable}
             qsrOrders={qsrOrders}
@@ -497,7 +742,7 @@ export const OrdersModulePage = (): JSX.Element => {
       <NewTakeawayModal
         open={takeawayOpen}
         token={token}
-        customFieldDefs={orderCustomFields}
+        customFieldDefs={[]}
         onClose={() => setTakeawayOpen(false)}
         onCreated={(o) => {
           setTakeawayOpen(false);
@@ -509,7 +754,7 @@ export const OrdersModulePage = (): JSX.Element => {
       <NewDeliveryModal
         open={deliveryOpen}
         token={token}
-        customFieldDefs={orderCustomFields}
+        customFieldDefs={[]}
         onClose={() => setDeliveryOpen(false)}
         onCreated={(o) => {
           setDeliveryOpen(false);
@@ -521,7 +766,7 @@ export const OrdersModulePage = (): JSX.Element => {
       <NewQsrModal
         open={qsrOpen}
         token={token}
-        customFieldDefs={orderCustomFields}
+        customFieldDefs={[]}
         onClose={() => setQsrOpen(false)}
         onCreated={(o) => {
           setQsrOpen(false);
@@ -536,7 +781,7 @@ export const OrdersModulePage = (): JSX.Element => {
           open
           onClose={() => setCaptureDineIn(null)}
           token={token}
-          title={`Table ${captureDineIn.tableName}`}
+          title={formatTableLabel(captureDineIn.tableName)}
           subtitle={
             captureDineIn.replaceOrderId != null
               ? "This table already has an empty order with no items sent. Enter customer details again to continue (or use Guest). Search by name to link an existing profile."
@@ -544,7 +789,7 @@ export const OrdersModulePage = (): JSX.Element => {
           }
           confirmLabel={captureDineIn.replaceOrderId != null ? "Continue to menu" : "Start Order"}
           showError={showError}
-          customFieldDefs={orderCustomFields}
+          customFieldDefs={[]}
           onSubmit={async (p) => {
             const { tableId, tableName, replaceOrderId } = captureDineIn;
             if (replaceOrderId != null) {
@@ -680,6 +925,8 @@ export const OrdersModulePage = (): JSX.Element => {
 
 function AllSectionGrid({
   businessType,
+  hasTakeaway,
+  hasDelivery,
   tables,
   ordersByTable,
   qsrOrders,
@@ -694,6 +941,8 @@ function AllSectionGrid({
   heldAtByOrderId,
 }: {
   businessType: string;
+  hasTakeaway: boolean;
+  hasDelivery: boolean;
   tables: TableRow[];
   ordersByTable: Map<number, OrderRow[]>;
   qsrOrders: OrderRow[];
@@ -708,23 +957,27 @@ function AllSectionGrid({
   heldAtByOrderId: Record<number, number>;
 }): JSX.Element {
   const showDineInTables = businessType === "DINE_IN";
-  const isQsr = businessType === "QSR";
+  const hasOnlyTakeaway = hasTakeaway && !hasDelivery;
 
   const outletCard = (
     <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
-      <h2 className="text-lg font-medium text-fg-white">{isQsr ? "New order" : "Outlet types"}</h2>
+      <h2 className="text-lg font-medium text-fg-white">{hasOnlyTakeaway ? "New order" : "Outlet types"}</h2>
       <p className="mt-1 text-sm text-fg-muted">
-        {isQsr
+        {hasOnlyTakeaway
           ? "Start a counter order and assign a token."
           : "Start a takeaway or delivery order without a table."}
       </p>
       <div className="mt-4 flex flex-wrap gap-4">
-        {isQsr ? (
+        {hasOnlyTakeaway ? (
           <ActionCard icon={<ShoppingBag className="h-10 w-10" />} label="New Order" onClick={onNewQsr} />
         ) : (
           <>
-            <ActionCard icon={<ShoppingBag className="h-10 w-10" />} label="New Takeaway" onClick={onNewTakeaway} />
-            <ActionCard icon={<Truck className="h-10 w-10" />} label="New Delivery" onClick={onNewDelivery} />
+            {hasTakeaway ? (
+              <ActionCard icon={<ShoppingBag className="h-10 w-10" />} label="New Takeaway" onClick={onNewTakeaway} />
+            ) : null}
+            {hasDelivery ? (
+              <ActionCard icon={<Truck className="h-10 w-10" />} label="New Delivery" onClick={onNewDelivery} />
+            ) : null}
           </>
         )}
       </div>
@@ -746,7 +999,7 @@ function AllSectionGrid({
                 ? "border-green-500/70"
                 : vis === "billing"
                   ? "border-amber-500/80"
-                  : "border-red-500/70";
+                  : "border-fg-red/70";
             const heldOrder = list.find((o) => {
               const st = useOrdersStore.getState();
               return st.isHeld(o.id) && st.stagedCount(o.id) > 0;
@@ -791,7 +1044,7 @@ function AllSectionGrid({
     ) : null;
 
   const qsrOpenOrdersCard =
-    isQsr && qsrOrders.length > 0 ? (
+    hasTakeaway && !hasDelivery && qsrOrders.length > 0 ? (
       <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
         <h2 className="text-lg font-medium text-fg-white">Open orders</h2>
         <p className="mt-1 text-sm text-fg-muted">Counter orders for today. Tap to open.</p>
@@ -801,7 +1054,7 @@ function AllSectionGrid({
               key={o.id}
               type="button"
               onClick={() => onOpenTakeawayOrder(o)}
-              className="flex min-h-[120px] flex-col items-center justify-center rounded-lg border-2 border-red-500/60 bg-bg-card p-4 text-center transition-colors hover:border-accent"
+              className="flex min-h-[120px] flex-col items-center justify-center rounded-lg border-2 border-fg-red/60 bg-bg-card p-4 text-center transition-colors hover:border-accent"
             >
               <span className="text-2xl font-bold text-accent">Token #{o.token_number ?? "—"}</span>
               <span className="mt-2 text-xs text-fg-muted">{formatRunningElapsed(o.created_at, nowMs)}</span>
@@ -812,7 +1065,7 @@ function AllSectionGrid({
           ))}
         </div>
       </section>
-    ) : isQsr ? (
+    ) : hasTakeaway && !hasDelivery ? (
       <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
         <h2 className="text-lg font-medium text-fg-white">Open orders</h2>
         <p className="mt-1 text-sm text-fg-muted">No active counter orders right now.</p>
@@ -850,7 +1103,7 @@ function TablesOnlyGrid({
         const withLines = list.filter(hasPersistedLines);
         const vis = tableVisual(t.id);
         const border =
-          vis === "available" ? "border-green-500/70" : vis === "billing" ? "border-amber-500/80" : "border-red-500/70";
+          vis === "available" ? "border-green-500/70" : vis === "billing" ? "border-amber-500/80" : "border-fg-red/70";
         const bgTint = vis === "available" ? "bg-green-500/5" : "bg-bg-card";
         const primary = withLines[0];
         const heldOrder = list.find((o) => {
@@ -913,7 +1166,7 @@ function OrderCardsGrid({
             key={o.id}
             type="button"
             onClick={() => onOpen(o)}
-            className="flex min-h-[100px] flex-col items-start rounded-lg border-2 border-red-500/60 bg-bg-card p-4 text-left hover:border-accent"
+            className="flex min-h-[100px] flex-col items-start rounded-lg border-2 border-fg-red/60 bg-bg-card p-4 text-left hover:border-accent"
           >
             <span className="font-semibold text-fg-white">
               {o.customer_name?.trim() || o.customer_phone || `Order #${o.id}`}
@@ -922,7 +1175,7 @@ function OrderCardsGrid({
               <div className="mt-2 flex flex-wrap gap-2 text-xs">
                 <span
                   className={`rounded px-2 py-0.5 font-medium ${
-                    o.payment_status === "PAID" ? "bg-fg-green/20 text-fg-green" : "bg-red-500/20 text-red-300"
+                    o.payment_status === "PAID" ? "bg-fg-green/20 text-fg-green" : "bg-fg-red/20 text-fg-red"
                   }`}
                 >
                   {o.payment_status === "PAID" ? "PAID" : "NOT PAID"}
@@ -1007,10 +1260,11 @@ function NewTakeawayModal({
   );
 }
 
-function deliveryPhoneValid(s: string): boolean {
-  const n = s.trim().replace(/\s/g, "");
-  return n.length >= 7 && /^\+?[0-9]+$/.test(n);
-}
+/**
+ * Delivery customers must supply a phone (unless they're a guest), and like
+ * every other customer-phone entry-point the rule is strict 10 digits.
+ */
+const deliveryPhoneValid = (s: string): boolean => isValidPhone(s);
 
 function NewDeliveryModal({
   open,
@@ -1120,12 +1374,12 @@ function NewDeliveryModal({
         return;
       }
       if (!deliveryPhoneValid(phone)) {
-        showError("Contact phone is required (at least 7 digits), or use Guest order.");
+        showError(PHONE_VALIDATION_MESSAGE);
         return;
       }
     }
     try {
-      const normalizedPhone = phone.trim().replace(/\s/g, "");
+      const normalizedPhone = normalizePhoneDigits(phone);
       const res = await apiPost<{ order: OrderRow }>(
         "/api/orders",
         {
@@ -1171,13 +1425,15 @@ function NewDeliveryModal({
               ) : null}
             </div>
             <Input
-              placeholder={guest ? "Phone (optional)" : "Contact phone *"}
+              placeholder={guest ? "Phone (optional, 10 digits)" : "Contact phone * (10 digits)"}
               value={phone}
+              inputMode="numeric"
+              maxLength={15}
               onChange={(e) => setPhone(e.target.value)}
               className={!guest && phone.trim() && !deliveryPhoneValid(phone) ? "border-fg-red/60" : ""}
             />
             {!guest && phone.trim() && !deliveryPhoneValid(phone) ? (
-              <p className="text-xs text-fg-red">At least 7 digits; optional leading +.</p>
+              <p className="text-xs text-fg-red">{PHONE_VALIDATION_MESSAGE}</p>
             ) : null}
             <Input placeholder="Delivery address (optional)" value={address} onChange={(e) => setAddress(e.target.value)} />
             <Input placeholder="Delivery person name" value={rider} onChange={(e) => setRider(e.target.value)} />

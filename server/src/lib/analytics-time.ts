@@ -2,6 +2,32 @@ import { outletLocalDateString } from "./outlet-time";
 
 const ymdCompare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
+/**
+ * SQLite `datetime('now')` values are UTC wall time without a timezone suffix.
+ * Parse as UTC so outlet-local bucketing (e.g. peak hours) matches restaurant time.
+ *
+ * The trailing-offset regex MUST be anchored — an unanchored `[+-]\d` would match
+ * the hyphens inside the date itself (`2026-05-05`), causing the function to skip
+ * appending `Z` and `Date.parse()` would then interpret the value as the *server's*
+ * local time, silently shifting every analytics bucket by the server's TZ offset.
+ */
+const HAS_TRAILING_TZ = /[zZ]$|[+-]\d{2}:?\d{2}$/;
+export const parseSqliteUtcMs = (raw: string): number => {
+  const s = raw.trim();
+  if (!s) {
+    return NaN;
+  }
+  if (HAS_TRAILING_TZ.test(s)) {
+    return Date.parse(s);
+  }
+  const withT = s.includes("T") ? s : `${s.slice(0, 10)}T${s.slice(11)}`;
+  return Date.parse(HAS_TRAILING_TZ.test(withT) ? withT : `${withT}Z`);
+};
+
+/** Format for lexicographic comparison against SQLite `text` datetime columns (space separator). */
+export const formatSqliteUtcComparator = (ms: number): string =>
+  new Date(ms).toISOString().replace("T", " ").slice(0, 19);
+
 /** Add `days` to a calendar YYYY-MM-DD using UTC date arithmetic (stable for filter ranges). */
 export const addDaysYmd = (ymd: string, days: number): string => {
   const [y, m, d] = ymd.split("-").map((x) => Number.parseInt(x, 10));
@@ -80,7 +106,8 @@ export const bucketLabelForWeekKey = (weekKey: string): string => {
 };
 
 export const outletHour0to23 = (timeZone: string, createdAtIso: string): number => {
-  const d = new Date(createdAtIso);
+  const ms = parseSqliteUtcMs(createdAtIso);
+  const d = Number.isFinite(ms) ? new Date(ms) : new Date(createdAtIso);
   const h = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "numeric", hour12: false }).format(d);
   const n = Number.parseInt(h, 10);
   return Number.isFinite(n) ? Math.min(23, Math.max(0, n)) : 0;

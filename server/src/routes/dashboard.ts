@@ -4,6 +4,7 @@ import { getDb } from "../db";
 import {
   auditLogs,
   customers,
+  floors,
   ingredients,
   orderItems,
   orders,
@@ -15,8 +16,9 @@ import {
 } from "../db/schema";
 import { sendError, sendSuccess } from "../lib/api-response";
 import { outletLocalDateString } from "../lib/outlet-time";
-import { outletLocalDayEndMs, outletLocalDayStartMs } from "../lib/analytics-time";
+import { formatSqliteUtcComparator, outletLocalDayEndMs, outletLocalDayStartMs } from "../lib/analytics-time";
 import { checkPermission } from "../lib/permissions";
+import { receiptBilledAtLexUtc } from "../lib/receipt-billed-at-lex";
 
 export const dashboardRouter = Router();
 
@@ -58,26 +60,31 @@ dashboardRouter.get("/summary", (req, res) => {
   try {
     const db = getDb();
     const outlet = db.select().from(outletConfig).limit(1).get();
+    const activeBranch = req.branch;
     if (!outlet) {
       sendError(res, 500, "OUTLET_MISSING", "Outlet configuration is missing.");
       return;
     }
+    if (!activeBranch) {
+      sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
+      return;
+    }
     const range = parseRange(outlet.timezone, req.query as Record<string, unknown>);
     const todayYmd = outletLocalDateString(outlet.timezone);
-    const periodStartIso = new Date(outletLocalDayStartMs(outlet.timezone, range.from)).toISOString();
-    const periodEndIso = new Date(outletLocalDayEndMs(outlet.timezone, range.to)).toISOString();
-    const todayStartIso = new Date(outletLocalDayStartMs(outlet.timezone, todayYmd)).toISOString();
-    const todayEndIso = new Date(outletLocalDayEndMs(outlet.timezone, todayYmd)).toISOString();
+    const periodStartIso = formatSqliteUtcComparator(outletLocalDayStartMs(outlet.timezone, range.from));
+    const periodEndIso = formatSqliteUtcComparator(outletLocalDayEndMs(outlet.timezone, range.to));
+    const todayStartIso = formatSqliteUtcComparator(outletLocalDayStartMs(outlet.timezone, todayYmd));
+    const todayEndIso = formatSqliteUtcComparator(outletLocalDayEndMs(outlet.timezone, todayYmd));
 
     const salesTodayRow = db
       .select({ v: sql<number>`coalesce(sum(${receipts.totalAmount}), 0)` })
       .from(receipts)
       .where(
         and(
-          eq(receipts.branchId, outlet.branchId),
+          eq(receipts.branchId, activeBranch.id),
           ne(receipts.status, "VOID"),
-          gte(receipts.billedAt, todayStartIso),
-          lte(receipts.billedAt, todayEndIso)
+          gte(receiptBilledAtLexUtc(receipts.billedAt), todayStartIso),
+          lte(receiptBilledAtLexUtc(receipts.billedAt), todayEndIso)
         )
       )
       .get();
@@ -86,7 +93,7 @@ dashboardRouter.get("/summary", (req, res) => {
       .from(receipts)
       .where(
         and(
-          eq(receipts.branchId, outlet.branchId),
+          eq(receipts.branchId, activeBranch.id),
           isNull(receipts.voidedAt),
           eq(receipts.paymentStatus, "PAID"),
           sql`substr(${receipts.billedAt}, 1, 10) = ${todayYmd}`
@@ -98,10 +105,10 @@ dashboardRouter.get("/summary", (req, res) => {
       .from(receipts)
       .where(
         and(
-          eq(receipts.branchId, outlet.branchId),
+          eq(receipts.branchId, activeBranch.id),
           ne(receipts.status, "VOID"),
-          gte(receipts.billedAt, periodStartIso),
-          lte(receipts.billedAt, periodEndIso)
+          gte(receiptBilledAtLexUtc(receipts.billedAt), periodStartIso),
+          lte(receiptBilledAtLexUtc(receipts.billedAt), periodEndIso)
         )
       )
       .get();
@@ -123,10 +130,10 @@ dashboardRouter.get("/summary", (req, res) => {
       .from(receipts)
       .where(
         and(
-          eq(receipts.branchId, outlet.branchId),
+          eq(receipts.branchId, activeBranch.id),
           ne(receipts.status, "VOID"),
-          gte(receipts.billedAt, periodStartIso),
-          lte(receipts.billedAt, periodEndIso)
+          gte(receiptBilledAtLexUtc(receipts.billedAt), periodStartIso),
+          lte(receiptBilledAtLexUtc(receipts.billedAt), periodEndIso)
         )
       )
       .groupBy(receipts.paymentModeId)
@@ -202,7 +209,7 @@ dashboardRouter.get("/summary", (req, res) => {
       .leftJoin(receipts, and(eq(receipts.orderId, orders.id), isNull(receipts.voidedAt)))
       .where(
         and(
-          eq(orders.branchId, outlet.branchId),
+          eq(orders.branchId, activeBranch.id),
           eq(orders.serviceDate, todayYmd),
           inArray(orders.status, ["PENDING", "IN_PROCESS", "COMPLETED", "BILLED"]),
           exists(
@@ -218,11 +225,12 @@ dashboardRouter.get("/summary", (req, res) => {
     const tableStatuses = db
       .select()
       .from(restaurantTables)
-      .where(eq(restaurantTables.isActive, 1))
+      .leftJoin(floors, eq(restaurantTables.floorId, floors.id))
+      .where(and(eq(restaurantTables.isActive, 1), eq(restaurantTables.branchId, activeBranch.id)))
       .orderBy(asc(restaurantTables.name))
       .all()
       .map((t) => {
-        const tableOrders = liveOrders.filter((o) => o.tableId === t.id);
+        const tableOrders = liveOrders.filter((o) => o.tableId === t.restaurant_tables.id);
         const hasKitchen = tableOrders.some((o) => o.status === "PENDING" || o.status === "IN_PROCESS");
         const hasBillingPending = tableOrders.some((o) => o.status === "COMPLETED" || o.status === "BILLED");
         const status = tableOrders.length === 0 ? "FREE" : hasKitchen ? "OCCUPIED" : hasBillingPending ? "BILLING_PENDING" : "OCCUPIED";
@@ -230,8 +238,10 @@ dashboardRouter.get("/summary", (req, res) => {
           .map((o) => o.createdAt)
           .sort()[0];
         return {
-          table_id: t.id,
-          table_name: t.name,
+          table_id: t.restaurant_tables.id,
+          table_name: t.restaurant_tables.name,
+          floor_id: t.restaurant_tables.floorId,
+          floor_name: t.floors?.name ?? "Unassigned",
           status,
           occupied_since: oldest ?? null,
         };
@@ -246,7 +256,7 @@ dashboardRouter.get("/summary", (req, res) => {
     const todayBookingsRow = db
       .select({ c: sql<number>`count(*)` })
       .from(orders)
-      .where(and(eq(orders.branchId, outlet.branchId), gte(orders.createdAt, todayStartIso), lte(orders.createdAt, todayEndIso)))
+      .where(and(eq(orders.branchId, activeBranch.id), gte(orders.createdAt, todayStartIso), lte(orders.createdAt, todayEndIso)))
       .get();
     const todayBookings = Number(todayBookingsRow?.c ?? 0);
 

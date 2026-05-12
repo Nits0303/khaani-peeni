@@ -1,11 +1,16 @@
-import { emitToAll } from "../socket/socket-registry";
+import { emitToAll, emitToBranch } from "../socket/socket-registry";
 
 export const emitOrderCreated = (payload: {
   order_id: number;
   order_type: string;
   table_id: number | null;
   created_by: number;
+  branch_id?: string | null;
 }): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "ORDER_CREATED", payload);
+    return;
+  }
   emitToAll("ORDER_CREATED", payload);
 };
 
@@ -14,7 +19,12 @@ export const emitOrderStatusChanged = (payload: {
   status: string;
   table_id: number | null;
   order_type: string;
+  branch_id?: string | null;
 }): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "ORDER_STATUS_CHANGED", payload);
+    return;
+  }
   emitToAll("ORDER_STATUS_CHANGED", payload);
 };
 
@@ -23,12 +33,25 @@ export const emitOrderCompleted = (payload: {
   order_id: number;
   table_id: number | null;
   order_type: string;
+  branch_id?: string | null;
 }): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "ORDER_COMPLETED", payload);
+    return;
+  }
   emitToAll("ORDER_COMPLETED", payload);
 };
 
 /** Sprint 18 — socket audit: lines added to an open order (kitchen + POS). */
-export const emitItemAdded = (payload: { order_id: number; order_item_ids: number[] }): void => {
+export const emitItemAdded = (payload: {
+  order_id: number;
+  order_item_ids: number[];
+  branch_id?: string | null;
+}): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "ITEM_ADDED", payload);
+    return;
+  }
   emitToAll("ITEM_ADDED", payload);
 };
 
@@ -37,7 +60,12 @@ export const emitReceiptGenerated = (payload: {
   order_id: number;
   table_id: number | null;
   total_amount: number;
+  branch_id?: string | null;
 }): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "RECEIPT_GENERATED", payload);
+    return;
+  }
   emitToAll("RECEIPT_GENERATED", payload);
 };
 
@@ -47,7 +75,12 @@ export const emitReceiptRefunded = (payload: {
   table_id: number | null;
   amount_paise: number;
   total_refunded_paise: number;
+  branch_id?: string | null;
 }): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "RECEIPT_REFUNDED", payload);
+    return;
+  }
   emitToAll("RECEIPT_REFUNDED", payload);
 };
 
@@ -55,12 +88,21 @@ export const emitReceiptVoided = (payload: {
   receipt_id: number;
   order_id: number;
   table_id: number | null;
+  branch_id?: string | null;
 }): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "RECEIPT_VOIDED", payload);
+    return;
+  }
   emitToAll("RECEIPT_VOIDED", payload);
 };
 
 /** Called when a KOT batch is persisted (Sprint 10); kitchen view listens for real-time inserts. */
-export const emitKotSent = (payload: unknown): void => {
+export const emitKotSent = (payload: { branch_id?: string | null } & Record<string, unknown>): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "KOT_SENT", payload);
+    return;
+  }
   emitToAll("KOT_SENT", payload);
 };
 
@@ -71,7 +113,12 @@ export const emitOrderCancelled = (payload: {
   order_type: string;
   customer_name: string | null;
   reason: string | null;
+  branch_id?: string | null;
 }): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "ORDER_CANCELLED", payload);
+    return;
+  }
   emitToAll("ORDER_CANCELLED", payload);
 };
 
@@ -82,6 +129,55 @@ export const emitFoodReadyAtPass = (payload: {
   table_name: string | null;
   customer_name: string | null;
   token_number: number | null;
+  branch_id?: string | null;
 }): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "FOOD_READY_AT_PASS", payload);
+    return;
+  }
   emitToAll("FOOD_READY_AT_PASS", payload);
+};
+
+export const emitInfrastructureUpdated = (
+  payload: ({ branch_id?: string | null } & Record<string, unknown>) = {}
+): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "INFRASTRUCTURE_UPDATED", payload);
+    return;
+  }
+  emitToAll("INFRASTRUCTURE_UPDATED", payload);
+};
+
+export const emitBanquetUpdated = (payload: { banquet_id: number } & Record<string, unknown>): void => {
+  if (typeof payload.branch_id === "string") {
+    emitToBranch(payload.branch_id, "BANQUET_UPDATED", payload);
+    return;
+  }
+  emitToAll("BANQUET_UPDATED", payload);
+};
+
+export const emitTablesMerged = (payload: {
+  merge_id: number;
+  order_id: number;
+  table_ids: number[];
+  branch_id?: string | null;
+}): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "TABLES_MERGED", payload);
+    return;
+  }
+  emitToAll("TABLES_MERGED", payload);
+};
+
+export const emitTablesDetached = (payload: {
+  merge_id: number;
+  table_id: number;
+  dissolved: boolean;
+  branch_id?: string | null;
+}): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "TABLES_DETACHED", payload);
+    return;
+  }
+  emitToAll("TABLES_DETACHED", payload);
 };

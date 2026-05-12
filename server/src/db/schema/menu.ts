@@ -5,6 +5,7 @@ export const categories = sqliteTable(
   "categories",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    branchId: text("branch_id"),
     name: text("name").notNull(),
     sortOrder: integer("sort_order").notNull().default(0),
     isActive: integer("is_active").notNull().default(1),
@@ -20,6 +21,7 @@ export const items = sqliteTable(
   "items",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    branchId: text("branch_id"),
     categoryId: integer("category_id")
       .notNull()
       .references(() => categories.id),
@@ -40,6 +42,7 @@ export const variants = sqliteTable(
   "variants",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    branchId: text("branch_id"),
     itemId: integer("item_id")
       .notNull()
       .references(() => items.id),
@@ -59,6 +62,7 @@ export const variants = sqliteTable(
 
 export const modifiers = sqliteTable("modifiers", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  branchId: text("branch_id"),
   itemId: integer("item_id")
     .notNull()
     .references(() => items.id),

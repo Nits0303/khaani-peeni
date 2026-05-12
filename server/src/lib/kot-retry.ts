@@ -3,7 +3,7 @@ import { getDb, isDatabaseReady } from "../db";
 import { kotBatches, orders, restaurantTables } from "../db/schema";
 import { buildKotSocketPayload } from "./kot-payload";
 import { emitKotSent } from "./order-events";
-import { emitToUser, getKitchenDisplaySocketCount } from "../socket/socket-registry";
+import { emitToUser, isKotDeliveryLikelyOk } from "../socket/socket-registry";
 
 const processQueuedKotBatches = (): void => {
   if (!isDatabaseReady()) {
@@ -22,7 +22,7 @@ const processQueuedKotBatches = (): void => {
     }
     console.log("[kot-retry] emit attempted for batch", b.id);
 
-    const kitchenOk = getKitchenDisplaySocketCount() > 0;
+    const kitchenOk = isKotDeliveryLikelyOk();
     const nextRetry = b.retryCount + 1;
 
     if (kitchenOk) {

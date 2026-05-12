@@ -10,13 +10,16 @@ import { SetupWizard } from "@renderer/pages/SetupWizard";
 import { BusinessConfigurationSection } from "@renderer/pages/settings/BusinessConfigurationSection";
 import { AuditLogsSection } from "@renderer/pages/settings/AuditLogsSection";
 import { BillingPreferencesSection } from "@renderer/pages/settings/BillingPreferencesSection";
-import { CustomFieldsSection } from "@renderer/pages/settings/CustomFieldsSection";
+import { LoyaltyProgrammeSection } from "@renderer/pages/settings/LoyaltyProgrammeSection";
+import { PromoRulesSection } from "@renderer/pages/settings/PromoRulesSection";
 import { DashboardPage } from "@renderer/pages/dashboard/DashboardPage";
 import { NoticesSection } from "@renderer/pages/settings/NoticesSection";
 import { RestaurantSettingsLayout } from "@renderer/pages/settings/RestaurantSettingsLayout";
 import { StaffAndRolesSection } from "@renderer/pages/settings/StaffAndRolesSection";
 import { SystemConfigurationSection } from "@renderer/pages/settings/SystemConfigurationSection";
 import { TableManagementSection } from "@renderer/pages/settings/TableManagementSection";
+import { BranchManagementSection } from "@renderer/pages/settings/BranchManagementSection";
+import { MarkAttendanceSection } from "@renderer/pages/settings/MarkAttendanceSection";
 import { ProfilePage } from "@renderer/pages/ProfilePage";
 import { LanServerReconnectScreen } from "@renderer/components/auth/LanServerReconnectScreen";
 import { ApiError, apiGet } from "@renderer/lib/api";
@@ -36,6 +39,8 @@ import { ReceiptsPage } from "@renderer/pages/receipts/ReceiptsPage";
 import { StockModulePage } from "@renderer/pages/stock/StockModulePage";
 import { CustomersPage } from "@renderer/pages/customers/CustomersPage";
 import { AnalyticsPage } from "@renderer/pages/analytics/AnalyticsPage";
+import { InfrastructureModulePage } from "@renderer/pages/infrastructure/InfrastructureModulePage";
+import { BanquetBookingPage } from "@renderer/pages/orders/BanquetBookingPage";
 
 const SetupRoute = (): JSX.Element => {
   const setupComplete = useBootstrapStore((s) => s.setupComplete);
@@ -71,6 +76,13 @@ const DefaultRedirect = (): JSX.Element => {
 
 const pageForPath = (path: string, title: string): JSX.Element => {
   const route = appRoutes.find((r) => r.path === path);
+  if (route?.authOnly) {
+    return (
+      <ProtectedPage authOnly>
+        <PlaceholderPage title={title} />
+      </ProtectedPage>
+    );
+  }
   if (route?.anyOfPermissions?.length) {
     return (
       <ProtectedPage anyOfPermissions={route.anyOfPermissions}>
@@ -88,6 +100,11 @@ const pageForPath = (path: string, title: string): JSX.Element => {
 
 const IndexPage = (): JSX.Element => {
   const permissions = useAuthStore((s) => s.permissions);
+  const isSuperAdmin = useAuthStore((s) => s.isSuperAdmin);
+  const branchId = useAuthStore((s) => s.branchId);
+  if (isSuperAdmin && branchId == null) {
+    return <Navigate to="/settings/branches" replace />;
+  }
   if (permissions.includes("ACCESS_DASHBOARD")) {
     return <DashboardPage />;
   }
@@ -111,10 +128,26 @@ const AppRoutes = (): JSX.Element => {
             }
           />
           <Route
+            path="infrastructure"
+            element={
+              <ProtectedPage authOnly>
+                <InfrastructureModulePage />
+              </ProtectedPage>
+            }
+          />
+          <Route
             path="orders/billing/:orderId"
             element={
               <ProtectedPage permission="ACCESS_ORDERS">
                 <BillingPage />
+              </ProtectedPage>
+            }
+          />
+          <Route
+            path="orders/banquet/:banquetId/book"
+            element={
+              <ProtectedPage permission="ACCESS_ORDERS">
+                <BanquetBookingPage />
               </ProtectedPage>
             }
           />
@@ -162,20 +195,96 @@ const AppRoutes = (): JSX.Element => {
           <Route
             path="settings"
             element={
-              <ProtectedPage permission="CAN_CONFIGURE_SETTINGS">
+              <ProtectedPage permission="ACCESS_SETTINGS">
                 <RestaurantSettingsLayout />
               </ProtectedPage>
             }
           >
-            <Route index element={<Navigate to="system" replace />} />
-            <Route path="system" element={<SystemConfigurationSection />} />
-            <Route path="business" element={<BusinessConfigurationSection />} />
-            <Route path="tables" element={<TableManagementSection />} />
-            <Route path="staff" element={<StaffAndRolesSection />} />
-            <Route path="billing" element={<BillingPreferencesSection />} />
-            <Route path="audit" element={<AuditLogsSection />} />
-            <Route path="notices" element={<NoticesSection />} />
-            <Route path="custom-fields" element={<CustomFieldsSection />} />
+            <Route index element={<Navigate to="tables" replace />} />
+            <Route path="branches" element={<BranchManagementSection />} />
+            <Route
+              path="system"
+              element={
+                <ProtectedPage permission="CAN_CONFIGURE_SETTINGS">
+                  <SystemConfigurationSection />
+                </ProtectedPage>
+              }
+            />
+            <Route
+              path="business"
+              element={
+                <ProtectedPage permission="CAN_CONFIGURE_SETTINGS">
+                  <BusinessConfigurationSection />
+                </ProtectedPage>
+              }
+            />
+            <Route
+              path="tables"
+              element={
+                <ProtectedPage anyOfPermissions={["CAN_CONFIGURE_SETTINGS", "CAN_MANAGE_TABLES"]}>
+                  <TableManagementSection />
+                </ProtectedPage>
+              }
+            />
+            <Route
+              path="mark-attendance"
+              element={
+                <ProtectedPage permission="CAN_MANAGE_STAFF_ATTENDANCE">
+                  <MarkAttendanceSection />
+                </ProtectedPage>
+              }
+            />
+            <Route
+              path="staff"
+              element={
+                <ProtectedPage
+                  anyOfPermissions={["CAN_CONFIGURE_SETTINGS", "CAN_MANAGE_STAFF", "CAN_MANAGE_ROLES"]}
+                >
+                  <StaffAndRolesSection />
+                </ProtectedPage>
+              }
+            />
+            <Route
+              path="billing"
+              element={
+                <ProtectedPage permission="CAN_CONFIGURE_SETTINGS">
+                  <BillingPreferencesSection />
+                </ProtectedPage>
+              }
+            />
+            <Route
+              path="loyalty"
+              element={
+                <ProtectedPage permission="CAN_CONFIGURE_SETTINGS">
+                  <LoyaltyProgrammeSection />
+                </ProtectedPage>
+              }
+            />
+            <Route
+              path="promo-rules"
+              element={
+                <ProtectedPage permission="CAN_CONFIGURE_SETTINGS">
+                  <PromoRulesSection />
+                </ProtectedPage>
+              }
+            />
+            <Route
+              path="audit"
+              element={
+                <ProtectedPage anyOfPermissions={["CAN_CONFIGURE_SETTINGS", "CAN_VIEW_AUDIT_LOGS"]}>
+                  <AuditLogsSection />
+                </ProtectedPage>
+              }
+            />
+            <Route
+              path="notices"
+              element={
+                <ProtectedPage anyOfPermissions={["CAN_CONFIGURE_SETTINGS", "CAN_MANAGE_NOTICES"]}>
+                  <NoticesSection />
+                </ProtectedPage>
+              }
+            />
+            <Route path="custom-fields" element={<Navigate to="/settings/system" replace />} />
           </Route>
         </Route>
       </Route>

@@ -35,6 +35,14 @@ export interface ComputeBillingInput {
   gstRate: number;
   discount: PredefinedDiscountCalcInput;
   additionalCharges: AdditionalChargeCalcInput[];
+  /**
+   * Sprint 24 (revision) — extra GST that must be added to the bill on top of the regular
+   * GST calculated from the taxable line totals. Used for loyalty deal items that are
+   * priced at ₹0 in `lines` but still attract GST on their original (non-zero) price.
+   * The caller (orders-billing) resolves the gift price + tax mode and passes the final
+   * paise amount through; this calc just adds it to `taxAmountPaise` and `rawTotalPaise`.
+   */
+  extraTaxAmountPaise?: number;
 }
 
 export interface ChargeLineBreakdown {
@@ -44,10 +52,19 @@ export interface ChargeLineBreakdown {
 
 export interface ComputeBillingResult {
   subtotalPaise: number;
+  /** Manual / coupon discount amount applied to this bill. */
   discountAmountPaise: number;
   discountedSubtotalPaise: number;
   taxableBasePaise: number;
+  /** GST on the regular (paid) taxable lines. Excludes loyalty-deal GST. */
   taxAmountPaise: number;
+  /**
+   * Sprint 24 (revision) — extra GST contributed by zero-priced loyalty deal items, echoed
+   * back from the input. The receipt prints this as a separate "GST on Loyalty Items" line
+   * for clarity; the value is ALSO included in `taxAmountPaise`/`rawTotalPaise` so callers
+   * that ignore it still see the correct grand total.
+   */
+  loyaltyGstAmountPaise: number;
   additionalChargesAmountPaise: number;
   chargeBreakdown: ChargeLineBreakdown[];
   rawTotalPaise: number;
@@ -105,6 +122,7 @@ export const computeBilling = (input: ComputeBillingInput): ComputeBillingResult
   const subtotalPaise = input.lines.reduce((s, l) => s + l.lineTotalPaise, 0);
   const taxableLinesSum = input.lines.filter((l) => l.isTaxable).reduce((s, l) => s + l.lineTotalPaise, 0);
 
+  // Regular (coupon / predefined) discount on the raw subtotal.
   let discountAmountPaise = 0;
   if (input.discount.kind === "coupon") {
     discountAmountPaise = Math.min(input.discount.discountAmountPaise, subtotalPaise);
@@ -133,7 +151,11 @@ export const computeBilling = (input: ComputeBillingInput): ComputeBillingResult
     taxableBasePaise = taxableLinesSum;
   }
 
-  const taxAmountPaise = Math.round((taxableBasePaise * input.gstRate) / 10000);
+  const regularTaxAmountPaise = Math.round((taxableBasePaise * input.gstRate) / 10000);
+  // Sprint 24 (revision) — caller passes already-resolved loyalty GST so this calc stays
+  // pure. Default 0 keeps existing call-sites unchanged.
+  const loyaltyGstAmountPaise = Math.max(0, Math.floor(input.extraTaxAmountPaise ?? 0));
+  const taxAmountPaise = regularTaxAmountPaise + loyaltyGstAmountPaise;
 
   const chargeBreakdown: ChargeLineBreakdown[] = [];
   let additionalChargesAmountPaise = 0;
@@ -161,6 +183,7 @@ export const computeBilling = (input: ComputeBillingInput): ComputeBillingResult
     discountedSubtotalPaise,
     taxableBasePaise,
     taxAmountPaise,
+    loyaltyGstAmountPaise,
     additionalChargesAmountPaise,
     chargeBreakdown,
     rawTotalPaise,

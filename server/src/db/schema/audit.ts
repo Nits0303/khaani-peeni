@@ -7,6 +7,7 @@ export const auditLogs = sqliteTable(
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
     userId: integer("user_id").references(() => users.id),
+    branchId: text("branch_id"),
     action: text("action").notNull(),
     entityType: text("entity_type").notNull(),
     entityId: integer("entity_id"),
@@ -19,5 +20,6 @@ export const auditLogs = sqliteTable(
   (table) => ({
     idxAuditEntity: index("idx_audit_entity").on(table.entityType, table.entityId),
     idxAuditUser: index("idx_audit_user").on(table.userId, table.createdAt),
+    idxAuditBranch: index("idx_audit_branch").on(table.branchId, table.createdAt),
   })
 );

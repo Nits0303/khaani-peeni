@@ -32,14 +32,14 @@ export const ToggleSwitch = ({
         onClick={() => onCheckedChange(!checked)}
         className={cn(
           "relative h-7 w-12 shrink-0 rounded-full border border-bg-modal transition-colors",
-          checked ? "bg-fg-green" : "bg-bg-modal",
+          checked ? "bg-[#e6e4dc]" : "bg-bg-modal",
           disabled && "cursor-not-allowed opacity-50"
         )}
       >
         <span
           className={cn(
-            "absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-fg-white transition-transform",
-            checked && "translate-x-5"
+            "absolute left-0.5 top-0.5 h-5 w-5 rounded-full transition-transform",
+            checked ? "bg-fg-green translate-x-5" : "bg-[#e6e4dc]"
           )}
         />
       </button>

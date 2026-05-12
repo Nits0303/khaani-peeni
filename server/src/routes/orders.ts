@@ -21,6 +21,7 @@ import { emitOrderCompleted, emitOrderCreated, emitOrderStatusChanged } from "..
 import { orderTotalsSummary } from "../lib/order-totals";
 import { outletLocalDateString } from "../lib/outlet-time";
 import { isValidOrderPhone, normalizeOrderPhone } from "../lib/customer-order-link";
+import { PHONE_VALIDATION_MESSAGE } from "../lib/phone-validation";
 import { checkPermission } from "../lib/permissions";
 import { recordSyncEventFromRequest } from "../lib/sync-event";
 import { nextQsrTokenNumber, startQsrTokenMidnightWatcher } from "../lib/qsr-token";
@@ -140,6 +141,7 @@ const mapOrderRow = (
     total_paise,
     line_count,
     payment_status: paymentStatus,
+    banquet_booking_id: row.banquetBookingId ?? null,
   };
 };
 
@@ -156,8 +158,13 @@ router.post("/", (req, res) => {
   }
 
   const outlet = loadOutletRow();
+  const activeBranch = req.branch;
   if (!outlet) {
     sendError(res, 500, "OUTLET_MISSING", "Outlet configuration is missing.");
+    return;
+  }
+  if (!activeBranch) {
+    sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
     return;
   }
 
@@ -234,12 +241,7 @@ router.post("/", (req, res) => {
     }
     const normalizedPhone = normalizeOrderPhone(customerPhone);
     if (!isValidOrderPhone(normalizedPhone)) {
-      sendError(
-        res,
-        400,
-        "INVALID_PHONE",
-        "Enter a valid phone number (at least 7 digits; optional leading +)."
-      );
+      sendError(res, 400, "INVALID_PHONE", PHONE_VALIDATION_MESSAGE);
       return;
     }
     customerPhone = normalizedPhone;
@@ -269,7 +271,7 @@ router.post("/", (req, res) => {
 
   let tokenNumber: number | null = null;
   if (isQsrOutlet(outlet.businessType) && orderType === "TAKEAWAY") {
-    tokenNumber = nextQsrTokenNumber(db, outlet.branchId, outlet.timezone);
+    tokenNumber = nextQsrTokenNumber(db, activeBranch.id, outlet.timezone);
   }
 
   const fieldDefs = db
@@ -296,7 +298,7 @@ router.post("/", (req, res) => {
     tokenNumber,
     createdBy: userId,
     taxCalcModeSnapshot: outlet.taxCalcMode,
-    branchId: outlet.branchId,
+    branchId: activeBranch.id,
     serviceDate,
   };
 
@@ -320,6 +322,7 @@ router.post("/", (req, res) => {
     order_type: orderType,
     table_id: tableId,
     created_by: userId,
+    branch_id: inserted.branchId,
   });
 
   recordSyncEventFromRequest(req, "ORDER_CREATED", {
@@ -428,12 +431,7 @@ router.put("/:id/customer", (req, res) => {
     }
     const normalizedPhone = normalizeOrderPhone(customerPhone);
     if (!isValidOrderPhone(normalizedPhone)) {
-      sendError(
-        res,
-        400,
-        "INVALID_PHONE",
-        "Enter a valid phone number (at least 7 digits; optional leading +)."
-      );
+      sendError(res, 400, "INVALID_PHONE", PHONE_VALIDATION_MESSAGE);
       return;
     }
     customerPhone = normalizedPhone;
@@ -508,6 +506,7 @@ router.put("/:id/customer", (req, res) => {
     status: updated.status,
     table_id: updated.tableId,
     order_type: updated.orderType,
+    branch_id: updated.branchId,
   });
 
   recordSyncEventFromRequest(req, "ORDER_UPDATED", {
@@ -537,8 +536,13 @@ router.get("/", (req, res) => {
   }
 
   const outlet = loadOutletRow();
+  const activeBranch = req.branch;
   if (!outlet) {
     sendError(res, 500, "OUTLET_MISSING", "Outlet configuration is missing.");
+    return;
+  }
+  if (!activeBranch) {
+    sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
     return;
   }
 
@@ -585,6 +589,7 @@ router.get("/", (req, res) => {
   );
 
   const baseConds = [
+    eq(orders.branchId, activeBranch.id),
     eq(orders.serviceDate, serviceDate),
     inArray(orders.status, statuses as unknown as string[]),
     or(
@@ -627,6 +632,7 @@ router.get("/", (req, res) => {
   }
 
   const kotWhereParts = [
+    eq(orders.branchId, activeBranch.id),
     eq(orders.serviceDate, serviceDate),
     inArray(orders.status, [...GRID_ACTIVE_STATUSES] as unknown as string[]),
     noActiveReceipt,
@@ -652,11 +658,13 @@ router.get("/", (req, res) => {
   type BuiltKot = {
     row: (typeof kotRows)[number];
     items: {
+      order_item_id: number;
       quantity: number;
       item_name: string;
       variant_name: string;
       kitchen_note: string | null;
       is_cancelled_line: boolean;
+      food_ready_notified_at: string | null;
       modifiers: { name: string; quantity: number }[];
     }[];
   };
@@ -681,11 +689,13 @@ router.get("/", (req, res) => {
         .where(eq(orderItemModifiers.orderItemId, it.id))
         .all();
       itemsPayload.push({
+        order_item_id: it.id,
         quantity: it.quantity,
-        item_name: it.itemNameSnapshot,
+        item_name: it.isLoyaltyReward === 1 ? `${it.itemNameSnapshot} (Loyalty)` : it.itemNameSnapshot,
         variant_name: it.variantNameSnapshot,
         kitchen_note: it.notes,
         is_cancelled_line: Boolean(it.isCancelled),
+        food_ready_notified_at: it.foodReadyNotifiedAt ?? null,
         modifiers: mods.map((m) => ({ name: m.modifierNameSnapshot, quantity: m.quantity })),
       });
     }
@@ -832,6 +842,7 @@ router.put("/:id/status", (req, res) => {
     status: nextStatus,
     table_id: updated.tableId,
     order_type: updated.orderType,
+    branch_id: updated.branchId,
   });
 
   recordSyncEventFromRequest(req, "ORDER_STATUS_CHANGED", {
@@ -851,6 +862,7 @@ router.put("/:id/status", (req, res) => {
       order_id: id,
       table_id: updated.tableId,
       order_type: updated.orderType,
+      branch_id: updated.branchId,
     });
   }
 

@@ -5,9 +5,13 @@ import { Input } from "@renderer/components/ui/input";
 import { ApiError, apiGet } from "@renderer/lib/api";
 import type { CustomFieldDef } from "@renderer/lib/custom-fields";
 import { normalizeCustomFieldValues } from "@renderer/lib/custom-fields";
-import { formatMoney } from "@renderer/lib/format-money";
 import { useCustomersStore, type CustomerSearchHit } from "@renderer/stores/customers-store";
-import { useSettingsStore } from "@renderer/stores/settings-store";
+import { CustomerSearchAutocomplete } from "@renderer/components/customer/CustomerSearchAutocomplete";
+import {
+  PHONE_VALIDATION_MESSAGE,
+  isValidPhone,
+  normalizePhoneDigits,
+} from "@renderer/lib/phone-validation";
 
 export interface OrderCustomerCapturePayload {
   guest_order: boolean;
@@ -15,18 +19,6 @@ export interface OrderCustomerCapturePayload {
   customer_phone: string;
   customer_id: number | null;
   custom_fields?: Record<string, string | number | boolean>;
-}
-
-function normalizePhoneInput(s: string): string {
-  return s.trim().replace(/\s/g, "");
-}
-
-function phoneFieldValid(s: string): boolean {
-  if (!s.trim()) {
-    return false;
-  }
-  const n = normalizePhoneInput(s);
-  return n.length >= 7 && /^\+?[0-9]+$/.test(n);
 }
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -59,7 +51,6 @@ export function OrderCustomerCaptureModal({
   showError: (m: string) => void;
   customFieldDefs?: CustomFieldDef[];
 }): JSX.Element {
-  const currencySymbol = useSettingsStore((s) => s.outlet.currencySymbol ?? "₹");
   const setCustomerSearchResults = useCustomersStore((s) => s.setCustomerSearchResults);
 
   const [guest, setGuest] = useState(false);
@@ -67,10 +58,6 @@ export function OrderCustomerCaptureModal({
   const [phone, setPhone] = useState("");
   const [customerId, setCustomerId] = useState<number | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [customerSearchQuery, setCustomerSearchQuery] = useState("");
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [searchHits, setSearchHits] = useState<CustomerSearchHit[]>([]);
-  const [searchNoMatch, setSearchNoMatch] = useState(false);
   const [linkedFromSearch, setLinkedFromSearch] = useState(false);
   const [busy, setBusy] = useState(false);
   const [customValues, setCustomValues] = useState<Record<string, unknown>>({});
@@ -85,10 +72,6 @@ export function OrderCustomerCaptureModal({
       setPhone("");
       setCustomerId(null);
       setSearchOpen(false);
-      setCustomerSearchQuery("");
-      setSearchLoading(false);
-      setSearchHits([]);
-      setSearchNoMatch(false);
       setLinkedFromSearch(false);
       setPhoneWarn(null);
       setBusy(false);
@@ -98,11 +81,11 @@ export function OrderCustomerCaptureModal({
   }, [open, setCustomerSearchResults]);
 
   useEffect(() => {
-    if (!token || guest || !debouncedPhone.trim() || !phoneFieldValid(debouncedPhone)) {
+    if (!token || guest || !debouncedPhone.trim() || !isValidPhone(debouncedPhone)) {
       setPhoneWarn(null);
       return;
     }
-    const q = normalizePhoneInput(debouncedPhone);
+    const q = normalizePhoneDigits(debouncedPhone);
     let cancelled = false;
     void (async () => {
       try {
@@ -134,52 +117,13 @@ export function OrderCustomerCaptureModal({
     };
   }, [token, debouncedPhone, guest]);
 
-  const runCustomerSearch = async (): Promise<void> => {
-    if (!token || !customerSearchQuery.trim()) {
-      return;
-    }
-    setSearchLoading(true);
-    setSearchNoMatch(false);
-    setSearchHits([]);
-    try {
-      const res = await apiGet<{
-        customers: {
-          id: number;
-          name: string;
-          phone: string | null;
-          total_spend: number;
-          visit_count: number;
-        }[];
-      }>(
-        `/api/customers?search=${encodeURIComponent(customerSearchQuery.trim())}&limit=10&page=1&status=active`,
-        token
-      );
-      const list = res.customers ?? [];
-      const hits: CustomerSearchHit[] = list.map((c) => ({
-        id: c.id,
-        name: c.name,
-        phone: c.phone,
-        total_spend: c.total_spend,
-        visit_count: c.visit_count,
-      }));
-      setCustomerSearchResults(hits);
-      setSearchHits(hits);
-      setSearchNoMatch(hits.length === 0);
-    } catch (e) {
-      showError(e instanceof ApiError ? e.message : "Search failed.");
-    } finally {
-      setSearchLoading(false);
-    }
-  };
-
   const useSearchHit = (c: CustomerSearchHit): void => {
     setCustomerId(c.id);
     setName(c.name);
     setPhone(c.phone ?? "");
     setLinkedFromSearch(true);
     setSearchOpen(false);
-    setSearchHits([]);
-    setSearchNoMatch(false);
+    setCustomerSearchResults([c]);
   };
 
   const handleSubmit = async (): Promise<void> => {
@@ -204,8 +148,8 @@ export function OrderCustomerCaptureModal({
       showError("Customer name is required.");
       return;
     }
-    if (!phoneFieldValid(phone)) {
-      showError("Enter a valid contact phone (at least 7 digits; optional leading +).");
+    if (!isValidPhone(phone)) {
+      showError(PHONE_VALIDATION_MESSAGE);
       return;
     }
     setBusy(true);
@@ -213,7 +157,7 @@ export function OrderCustomerCaptureModal({
       await onSubmit({
         guest_order: false,
         customer_name: name.trim(),
-        customer_phone: normalizePhoneInput(phone),
+        customer_phone: normalizePhoneDigits(phone),
         customer_id: customerId,
         custom_fields: normalizeCustomFieldValues(customFieldDefs ?? [], customValues),
       });
@@ -254,15 +198,17 @@ export function OrderCustomerCaptureModal({
                 </div>
                 <div>
                   <Input
-                    placeholder="Contact phone *"
+                    placeholder="Contact phone * (10 digits)"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    className={phone.trim() && !phoneFieldValid(phone) ? "border-fg-red/60" : ""}
+                    inputMode="numeric"
+                    maxLength={15}
+                    className={phone.trim() && !isValidPhone(phone) ? "border-fg-red/60" : ""}
                   />
-                  {phone.trim() && !phoneFieldValid(phone) ? (
-                    <p className="mt-1 text-xs text-fg-red">At least 7 digits; optional leading +.</p>
+                  {phone.trim() && !isValidPhone(phone) ? (
+                    <p className="mt-1 text-xs text-fg-red">{PHONE_VALIDATION_MESSAGE}</p>
                   ) : null}
-                  {phoneWarn && phoneFieldValid(phone) ? (
+                  {phoneWarn && isValidPhone(phone) ? (
                     <p className="mt-1 text-xs text-fg-yellow">{phoneWarn}</p>
                   ) : null}
                 </div>
@@ -277,62 +223,32 @@ export function OrderCustomerCaptureModal({
                 ) : (
                   <div className="space-y-3 rounded-md border border-bg-modal/80 bg-bg-page/40 p-3">
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs text-fg-muted">Search existing customers by name (optional)</p>
+                      <p className="text-xs text-fg-muted">Search existing customers by name or phone</p>
                       <Button
                         type="button"
                         size="sm"
                         variant="secondary"
-                        onClick={() => {
-                          setSearchOpen(false);
-                          setCustomerSearchQuery("");
-                          setSearchHits([]);
-                          setSearchNoMatch(false);
-                        }}
+                        onClick={() => setSearchOpen(false)}
                       >
                         Close Search
                       </Button>
                     </div>
-                    <div className="flex gap-2">
-                      <Input
-                        placeholder="Type customer name…"
-                        value={customerSearchQuery}
-                        onChange={(e) => setCustomerSearchQuery(e.target.value)}
-                      />
-                      <Button type="button" variant="secondary" disabled={searchLoading} onClick={() => void runCustomerSearch()}>
-                        {searchLoading ? "…" : "Search"}
-                      </Button>
-                    </div>
-                    {searchHits.length > 0 ? (
-                      <ul className="space-y-2">
-                        {searchHits.map((c) => (
-                          <li
-                            key={c.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded border border-bg-modal bg-bg-card px-3 py-2"
-                          >
-                            <div>
-                              <p className="font-medium text-fg-white">{c.name}</p>
-                              {c.phone ? <p className="text-xs text-fg-muted">{c.phone}</p> : null}
-                              <p className="text-xs text-fg-muted">
-                                Spend {formatMoney(currencySymbol, c.total_spend)} · {c.visit_count} visits
-                              </p>
-                            </div>
-                            <Button
-                              type="button"
-                              size="sm"
-                              className="bg-accent text-bg-page hover:brightness-110"
-                              onClick={() => useSearchHit(c)}
-                            >
-                              Use This Customer
-                            </Button>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    {searchNoMatch ? (
-                      <p className="text-sm text-fg-muted">No match — enter name and phone above; a new profile will be created.</p>
-                    ) : null}
+                    <CustomerSearchAutocomplete
+                      token={token}
+                      onSelect={(c) =>
+                        useSearchHit({
+                          id: c.id,
+                          name: c.name,
+                          phone: c.phone,
+                          total_spend: c.total_spend,
+                          visit_count: c.visit_count,
+                        })
+                      }
+                      placeholder="Type customer name or phone…"
+                    />
                     <p className="text-xs text-fg-muted">
-                      You can close this panel and continue with the entered name and phone.
+                      Picking a customer fills in the name and phone above. If none match, just close this panel and a new
+                      profile will be created from the form.
                     </p>
                   </div>
                 )}
