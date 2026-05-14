@@ -6,7 +6,7 @@ import { ingredientCategories, ingredients, modifierIngredients, recipeIngredien
 import { insertAuditLog } from "../lib/audit-log";
 import { sendError, sendSuccess } from "../lib/api-response";
 import { emitMenuChanged } from "../lib/menu-events";
-import { getPosMenuPayload } from "../lib/pos-menu-cache";
+import { getPosMenuPayloadForRequest } from "../lib/pos-menu-cache";
 import { checkPermission } from "../lib/permissions";
 
 const getUserId = (req: Request): number | null => {
@@ -47,8 +47,46 @@ export const registerMenuPosAndRecipeRoutes = (router: Router): void => {
       sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
       return;
     }
-    const payload = getPosMenuPayload(branchId);
+    const tableIdRaw = req.query.table_id;
+    let tableId: number | null = null;
+    if (typeof tableIdRaw === "string" && tableIdRaw.trim() !== "") {
+      const n = Number.parseInt(tableIdRaw.trim(), 10);
+      if (Number.isInteger(n) && n > 0) {
+        tableId = n;
+      }
+    }
+    const floorIdRaw = req.query.floor_id;
+    let floorIdOverride: number | null = null;
+    if (typeof floorIdRaw === "string" && floorIdRaw.trim() !== "") {
+      const n = Number.parseInt(floorIdRaw.trim(), 10);
+      if (Number.isInteger(n) && n > 0) {
+        floorIdOverride = n;
+      }
+    }
+    const payload = getPosMenuPayloadForRequest(branchId, tableId, floorIdOverride);
     sendSuccess(res, payload);
+  });
+
+  /** Stock + internal items for recipe UI before a variant exists (e.g. new menu item draft). */
+  router.get("/recipe-picker-catalog", (req, res) => {
+    if (!checkPermission(req, res, "ACCESS_MENU")) {
+      return;
+    }
+    const db = getDb();
+    sendSuccess(res, {
+      stock_ingredients: loadStockIngredientsList(db).map((r) => ({
+        id: r.id,
+        name: r.name,
+        unit: r.unit,
+        category_id: r.categoryId,
+        category_name: r.categoryName,
+      })),
+      internal_items: loadInternalItemsList(db).map((r) => ({
+        id: r.id,
+        name: r.name,
+        unit: "portion",
+      })),
+    });
   });
 
   router.post("/variants/:targetId/recipe/clone-from/:sourceId", (req, res) => {

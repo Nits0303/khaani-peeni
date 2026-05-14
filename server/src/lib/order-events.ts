@@ -181,3 +181,74 @@ export const emitTablesDetached = (payload: {
   }
   emitToAll("TABLES_DETACHED", payload);
 };
+
+/**
+ * Sprint 26 — primary "merge group changed" event for unmerge / auto-unmerge flows.
+ * `affected_table_ids` is the full list of table ids whose canvas state may need to
+ * refresh (the removed table(s) + the anchor for the kept order).
+ */
+export const emitTablesUnmerged = (payload: {
+  merge_id: number;
+  affected_table_ids: number[];
+  branch_id?: string | null;
+}): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "TABLES_UNMERGED", payload);
+    return;
+  }
+  emitToAll("TABLES_UNMERGED", payload);
+};
+
+/**
+ * Sprint 27 — Simple table transfer. An active order kept its id but moved
+ * from `source_table_id` (now empty) to `destination_table_id` (now occupied).
+ * The Orders + Infrastructure canvases use this to recolour both tables.
+ */
+export const emitTableTransferred = (payload: {
+  order_id: number;
+  source_table_id: number;
+  destination_table_id: number;
+  branch_id?: string | null;
+}): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "TABLE_TRANSFERRED", payload);
+    return;
+  }
+  emitToAll("TABLE_TRANSFERRED", payload);
+};
+
+/**
+ * Sprint 27 — Order-merge transfer (Flow 2). Items from `absorbed_order_id`
+ * were moved into `order_id`, both tables are now a merge group, and the
+ * absorbed order was soft-cancelled. Clients refresh merge-groups + orders
+ * and recolour both tables to the merged-violet.
+ */
+export const emitTableTransferMerged = (payload: {
+  merge_id: number;
+  table_ids: number[];
+  order_id: number;
+  absorbed_order_id: number;
+  branch_id?: string | null;
+}): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "TABLE_TRANSFER_MERGED", payload);
+    return;
+  }
+  emitToAll("TABLE_TRANSFER_MERGED", payload);
+};
+
+/**
+ * Sprint 28 — fired after any change to the multi-kitchen registry (create,
+ * update, deactivate, reactivate, delete, mode switch, staff assignment, or
+ * item bulk-assignment). Business Configuration + Menu + Kitchen display
+ * screens listen for this and refresh their kitchen-derived caches.
+ */
+export const emitKitchenUpdated = (payload: {
+  branch_id?: string | null;
+} & Record<string, unknown>): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "KITCHEN_UPDATED", payload);
+    return;
+  }
+  emitToAll("KITCHEN_UPDATED", payload);
+};

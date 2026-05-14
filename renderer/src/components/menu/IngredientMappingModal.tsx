@@ -55,11 +55,19 @@ function linesEqual(a: StagedLine[], b: StagedLine[]): boolean {
   return na.every((v, i) => v.k === nb[i]?.k && v.q === nb[i]?.q);
 }
 
+export type DraftRecipeIngredientLine = {
+  ingredient_id: number | null;
+  internal_item_id: number | null;
+  quantity: number;
+  /** Set when picking in draft mode — for display only; omit on API PUT. */
+  name?: string;
+};
+
 export interface IngredientMappingModalProps {
   open: boolean;
   mode: MappingMode;
   token: string | null;
-  /** variant id when mode is variant_recipe */
+  /** variant id when mode is variant_recipe (not used when draftVariantRecipe is true) */
   variantId?: number;
   /** modifier id when mode is modifier_ingredients */
   modifierId?: number;
@@ -67,6 +75,11 @@ export interface IngredientMappingModalProps {
   secondaryName: string;
   onClose: () => void;
   onSaved: (payload: { variantId?: number; hasRecipe?: boolean; modifierId?: number; count: number }) => void;
+  /** When true, load picker catalog only and commit via onDraftRecipeSave (no variant id yet). */
+  draftVariantRecipe?: boolean;
+  /** Seed lines when opening draft recipe editor (e.g. user re-opens before save). */
+  initialDraftRecipe?: DraftRecipeIngredientLine[] | null;
+  onDraftRecipeSave?: (ingredients: DraftRecipeIngredientLine[]) => void;
   /** Called after load so parent can show modifier mapping count before save */
   onLoadedCounts?: (modifierId: number, count: number) => void;
   /** Other variants of the same menu item — copy recipe from one of these via API */
@@ -83,6 +96,9 @@ export const IngredientMappingModal = ({
   secondaryName,
   onClose,
   onSaved,
+  draftVariantRecipe = false,
+  initialDraftRecipe = null,
+  onDraftRecipeSave,
   onLoadedCounts,
   siblingVariants = [],
 }: IngredientMappingModalProps): JSX.Element | null => {
@@ -110,8 +126,18 @@ export const IngredientMappingModal = ({
   const [discardOpen, setDiscardOpen] = useState(false);
   const [qtyErrorKeys, setQtyErrorKeys] = useState<Set<string>>(new Set());
 
-  const title = mode === "variant_recipe" ? "Configure Recipe" : "Configure Modifier Ingredients";
-  const saveLabel = mode === "variant_recipe" ? "Save Recipe" : "Save";
+  const title =
+    mode === "variant_recipe" && draftVariantRecipe
+      ? "Recipe — default variant"
+      : mode === "variant_recipe"
+        ? "Configure Recipe"
+        : "Configure Modifier Ingredients";
+  const saveLabel =
+    mode === "variant_recipe" && draftVariantRecipe
+      ? "Apply"
+      : mode === "variant_recipe"
+        ? "Save Recipe"
+        : "Save";
   const discardTitle = mode === "variant_recipe" ? "Discard Recipe Changes" : "Discard Changes";
   const discardDescription =
     mode === "variant_recipe"
@@ -162,30 +188,94 @@ export const IngredientMappingModal = ({
   const isStale = (generation: number | null): boolean =>
     generation != null && generation !== loadEffectGeneration.current;
 
-  const load = useCallback(async (generation: number | null) => {
-    if (!token || !open) {
-      setLoading(false);
-      return;
-    }
-    const vid = variantId;
-    const mid =
-      modifierId === undefined || modifierId === null ? NaN : Number(modifierId);
-    if (mode === "variant_recipe" && !Number.isInteger(vid)) {
-      setLoading(false);
-      return;
-    }
-    if (mode === "modifier_ingredients" && !Number.isInteger(mid)) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setSearch("");
-    setCategoryFilter("all");
-    setTemplatePick("");
-    setCloneSourceId("");
-    setQtyErrorKeys(new Set());
-    try {
-      if (mode === "variant_recipe") {
+  const load = useCallback(
+    async (generation: number | null) => {
+      if (!token || !open) {
+        setLoading(false);
+        return;
+      }
+      const vid = variantId;
+      const mid = modifierId === undefined || modifierId === null ? NaN : Number(modifierId);
+
+      if (mode === "variant_recipe" && draftVariantRecipe) {
+        setLoading(true);
+        setSearch("");
+        setCategoryFilter("all");
+        setTemplatePick("");
+        setCloneSourceId("");
+        setQtyErrorKeys(new Set());
+        try {
+          const data = await apiGet<{
+            stock_ingredients: StockIngredientApi[];
+            internal_items: InternalItemApi[];
+          }>(`/api/menu/recipe-picker-catalog`, token);
+          if (isStale(generation)) {
+            return;
+          }
+          setStockRows(data.stock_ingredients);
+          setInternalRows(data.internal_items);
+          setTemplateList([]);
+          const seedLines = initialDraftRecipe ?? [];
+          const next: StagedLine[] = [];
+          for (const ln of seedLines) {
+            if (ln.ingredient_id != null) {
+              const meta = data.stock_ingredients.find((s) => s.id === ln.ingredient_id);
+              if (meta) {
+                next.push({
+                  kind: "ingredient",
+                  id: meta.id,
+                  name: meta.name,
+                  unit: meta.unit,
+                  categoryName: meta.category_name ?? null,
+                  quantity: ln.quantity,
+                  rowKey: `i:${meta.id}`,
+                });
+              }
+            } else if (ln.internal_item_id != null) {
+              const meta = data.internal_items.find((s) => s.id === ln.internal_item_id);
+              if (meta) {
+                next.push({
+                  kind: "internal",
+                  id: meta.id,
+                  name: meta.name,
+                  unit: meta.unit,
+                  quantity: ln.quantity,
+                  rowKey: `m:${meta.id}`,
+                });
+              }
+            }
+          }
+          setStaged(next);
+          setInitialStaged(next);
+        } catch (e: unknown) {
+          if (!isStale(generation)) {
+            addToastRef.current("error", getApiErrorMessage(e, "Could not load."));
+            onCloseRef.current();
+          }
+        } finally {
+          if (!isStale(generation)) {
+            setLoading(false);
+          }
+        }
+        return;
+      }
+
+      if (mode === "variant_recipe" && !Number.isInteger(vid)) {
+        setLoading(false);
+        return;
+      }
+      if (mode === "modifier_ingredients" && !Number.isInteger(mid)) {
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      setSearch("");
+      setCategoryFilter("all");
+      setTemplatePick("");
+      setCloneSourceId("");
+      setQtyErrorKeys(new Set());
+      try {
+        if (mode === "variant_recipe") {
         const data = await apiGet<{
           recipe: RecipeLineApi[];
           stock_ingredients: StockIngredientApi[];
@@ -280,7 +370,9 @@ export const IngredientMappingModal = ({
         setLoading(false);
       }
     }
-  }, [mode, modifierId, open, token, variantId]);
+    },
+    [draftVariantRecipe, initialDraftRecipe, mode, modifierId, open, token, variantId]
+  );
 
   useEffect(() => {
     if (!open) {
@@ -428,6 +520,9 @@ export const IngredientMappingModal = ({
   }, [addToast, stockRows, templatePick, token]);
 
   const saveAsTemplate = useCallback(async () => {
+    if (draftVariantRecipe) {
+      return;
+    }
     if (!token) {
       return;
     }
@@ -455,7 +550,7 @@ export const IngredientMappingModal = ({
     } catch (e: unknown) {
       addToast("error", getApiErrorMessage(e, "Could not save template."));
     }
-  }, [addToast, staged, token]);
+  }, [addToast, draftVariantRecipe, staged, token]);
 
   const cloneFromSibling = useCallback(async () => {
     const sid = Number.parseInt(cloneSourceId, 10);
@@ -524,6 +619,27 @@ export const IngredientMappingModal = ({
         : { ingredient_id: null as number | null, internal_item_id: r.id, quantity: r.quantity }
     );
     try {
+      if (mode === "variant_recipe" && draftVariantRecipe) {
+        const withNames: DraftRecipeIngredientLine[] = staged.map((r) =>
+          r.kind === "ingredient"
+            ? {
+                ingredient_id: r.id,
+                internal_item_id: null as number | null,
+                quantity: r.quantity,
+                name: r.name,
+              }
+            : {
+                ingredient_id: null as number | null,
+                internal_item_id: r.id,
+                quantity: r.quantity,
+                name: r.name,
+              }
+        );
+        onDraftRecipeSave?.(withNames);
+        addToast("success", withNames.length > 0 ? "Recipe will be saved with the new item." : "Recipe cleared for this draft.");
+        onClose();
+        return;
+      }
       if (mode === "variant_recipe") {
         const data = await apiPut<{ has_recipe: boolean; variant_id: number; recipe: unknown[] }>(
           `/api/menu/variants/${variantId}/recipe`,
@@ -554,6 +670,7 @@ export const IngredientMappingModal = ({
   }
 
   const noIngredientsAtAll = !loading && stockRows.length === 0 && internalRows.length === 0;
+  const showVariantRecipeExtras = mode === "variant_recipe" && !draftVariantRecipe;
 
   return (
     <>
@@ -600,7 +717,7 @@ export const IngredientMappingModal = ({
                     ))}
                   </select>
                 </div>
-                {mode === "variant_recipe" && templateList.length > 0 ? (
+                {showVariantRecipeExtras && templateList.length > 0 ? (
                   <div className="flex min-w-[150px] flex-col gap-1">
                     <span className="text-xs text-fg-muted">Template</span>
                     <select
@@ -617,7 +734,7 @@ export const IngredientMappingModal = ({
                     </select>
                   </div>
                 ) : null}
-                {mode === "variant_recipe" && templateList.length > 0 ? (
+                {showVariantRecipeExtras && templateList.length > 0 ? (
                   <Button
                     type="button"
                     size="sm"
@@ -628,7 +745,7 @@ export const IngredientMappingModal = ({
                     Load template
                   </Button>
                 ) : null}
-                {mode === "variant_recipe" ? (
+                {showVariantRecipeExtras ? (
                   <Button type="button" size="sm" variant="secondary" onClick={() => void saveAsTemplate()}>
                     Save as template
                   </Button>
@@ -641,7 +758,7 @@ export const IngredientMappingModal = ({
                   <ClipboardPaste className="mr-1 inline h-3.5 w-3.5" aria-hidden />
                   Paste
                 </Button>
-                {mode === "variant_recipe" && siblingVariants.length > 0 ? (
+                {showVariantRecipeExtras && siblingVariants.length > 0 ? (
                   <>
                     <div className="flex min-w-[150px] flex-col gap-1">
                       <span className="text-xs text-fg-muted">Copy from variant</span>

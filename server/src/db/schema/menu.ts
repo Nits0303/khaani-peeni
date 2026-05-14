@@ -30,6 +30,15 @@ export const items = sqliteTable(
     showInMenu: integer("show_in_menu").notNull().default(1),
     isActive: integer("is_active").notNull().default(1),
     sortOrder: integer("sort_order").notNull().default(0),
+    /**
+     * Sprint 28 — kitchen routing destination. NULL for SINGULAR mode (ignored) or for
+     * unassigned items in FLOOR_LOCKED / UNIVERSAL mode (KOTs blocked until assigned).
+     * Foreign key intentionally not enforced at the column level to keep cross-schema
+     * imports lazy; the kitchens routes validate ownership.
+     */
+    kitchenId: integer("kitchen_id"),
+    /** 1 if item was disabled with kitchen (deactivate option 2); cleared on reactivate. */
+    deactivatedWithKitchen: integer("deactivated_with_kitchen").notNull().default(0),
     createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
     updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
   },

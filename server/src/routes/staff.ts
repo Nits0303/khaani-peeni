@@ -2,12 +2,14 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
-import { attendance, outletConfig, roles, sessions, users } from "../db/schema";
+import { attendance, kitchens, outletConfig, roles, sessions, users } from "../db/schema";
 import { insertAuditLog } from "../lib/audit-log";
 import { toDisplayName } from "../lib/display-name";
 import { sendError, sendSuccess } from "../lib/api-response";
+import { emitKitchenUpdated } from "../lib/order-events";
 import { checkPermission } from "../lib/permissions";
 import { outletLocalDateString } from "../lib/outlet-time";
+import { recordSyncEventFromRequest } from "../lib/sync-event";
 
 const router = Router();
 
@@ -19,9 +21,12 @@ const serializeStaff = (row: {
   username: string;
   roleId: number;
   roleName: string;
+  roleKey?: string | null;
   isActive: number;
   pin: string | null;
   shift?: string | null;
+  kitchenId?: number | null;
+  kitchenName?: string | null;
   createdAt: string;
   updatedAt: string;
 }) => ({
@@ -30,9 +35,12 @@ const serializeStaff = (row: {
   username: row.username,
   roleId: row.roleId,
   roleName: row.roleName,
+  roleKey: row.roleKey ?? null,
   isActive: row.isActive,
   pin: row.pin,
   shift: row.shift ?? null,
+  kitchenId: row.kitchenId ?? null,
+  kitchenName: row.kitchenName ?? null,
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
 });
@@ -94,14 +102,18 @@ router.get("/", (req, res) => {
         username: users.username,
         roleId: users.roleId,
         roleName: roles.name,
+        roleKey: roles.roleKey,
         isActive: users.isActive,
         pin: users.pin,
         shift: users.shift,
+        kitchenId: users.kitchenId,
+        kitchenName: kitchens.name,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
       .from(users)
       .innerJoin(roles, eq(users.roleId, roles.id))
+      .leftJoin(kitchens, eq(users.kitchenId, kitchens.id))
       .where(branchId ? eq(users.branchId, branchId) : sql`1 = 1`)
       .orderBy(asc(users.name))
       .all();
@@ -213,6 +225,38 @@ router.post("/", (req, res) => {
       return;
     }
 
+    // Sprint 28 — only Kitchen Staff users can carry a kitchen_id. For other roles
+    // the value is ignored entirely.
+    let kitchenIdToSet: number | null = null;
+    if (roleRow.roleKey === "KITCHEN_STAFF" && Object.prototype.hasOwnProperty.call(body, "kitchen_id")) {
+      const raw = body.kitchen_id;
+      if (raw !== null && raw !== undefined && raw !== "") {
+        const parsed = typeof raw === "number" ? raw : Number.parseInt(String(raw), 10);
+        if (!Number.isInteger(parsed)) {
+          sendError(res, 400, "INVALID_KITCHEN", "kitchen_id must be an integer or null.");
+          return;
+        }
+        if (!activeBranchId) {
+          sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "A branch context is required to assign a kitchen.");
+          return;
+        }
+        const kitchen = db
+          .select({ id: kitchens.id, isActive: kitchens.isActive })
+          .from(kitchens)
+          .where(and(eq(kitchens.id, parsed), eq(kitchens.branchId, activeBranchId)))
+          .get();
+        if (!kitchen) {
+          sendError(res, 400, "INVALID_KITCHEN", "Selected kitchen does not exist for this branch.");
+          return;
+        }
+        if (kitchen.isActive !== 1) {
+          sendError(res, 400, "KITCHEN_INACTIVE", "Selected kitchen is inactive.");
+          return;
+        }
+        kitchenIdToSet = parsed;
+      }
+    }
+
     const passwordHash = bcrypt.hashSync(password, 12);
     const now = new Date().toISOString();
     const result = db
@@ -225,6 +269,7 @@ router.post("/", (req, res) => {
         branchId: activeBranchId,
         isActive: 1,
         pin: pin && pin.length > 0 ? pin : null,
+        kitchenId: kitchenIdToSet,
         updatedAt: now,
       })
       .run();
@@ -237,14 +282,18 @@ router.post("/", (req, res) => {
         username: users.username,
         roleId: users.roleId,
         roleName: roles.name,
+        roleKey: roles.roleKey,
         isActive: users.isActive,
         pin: users.pin,
         shift: users.shift,
+        kitchenId: users.kitchenId,
+        kitchenName: kitchens.name,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
       .from(users)
       .innerJoin(roles, eq(users.roleId, roles.id))
+      .leftJoin(kitchens, eq(users.kitchenId, kitchens.id))
       .where(eq(users.id, newId))
       .get();
 
@@ -289,14 +338,18 @@ router.put("/:id/deactivate", (req, res) => {
         username: users.username,
         roleId: users.roleId,
         roleName: roles.name,
+        roleKey: roles.roleKey,
         isActive: users.isActive,
         pin: users.pin,
         shift: users.shift,
+        kitchenId: users.kitchenId,
+        kitchenName: kitchens.name,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
       .from(users)
       .innerJoin(roles, eq(users.roleId, roles.id))
+      .leftJoin(kitchens, eq(users.kitchenId, kitchens.id))
       .where(eq(users.id, id))
       .get();
 
@@ -341,14 +394,18 @@ router.put("/:id/deactivate", (req, res) => {
         username: users.username,
         roleId: users.roleId,
         roleName: roles.name,
+        roleKey: roles.roleKey,
         isActive: users.isActive,
         pin: users.pin,
         shift: users.shift,
+        kitchenId: users.kitchenId,
+        kitchenName: kitchens.name,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
       .from(users)
       .innerJoin(roles, eq(users.roleId, roles.id))
+      .leftJoin(kitchens, eq(users.kitchenId, kitchens.id))
       .where(eq(users.id, id))
       .get();
 
@@ -403,9 +460,12 @@ router.put("/:id", (req, res) => {
         username: users.username,
         roleId: users.roleId,
         roleName: roles.name,
+        roleKey: roles.roleKey,
         isActive: users.isActive,
         pin: users.pin,
         passwordHash: users.passwordHash,
+        branchId: users.branchId,
+        kitchenId: users.kitchenId,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
@@ -452,6 +512,9 @@ router.put("/:id", (req, res) => {
       patch.username = username;
     }
 
+    // Track the resolved final role for downstream kitchen_id validation. Either the
+    // incoming role_id (when changed) or the user's current role.
+    let resolvedRoleKey: string | null = current.roleKey ?? null;
     if (roleId !== undefined) {
       if (!Number.isInteger(roleId)) {
         sendError(res, 400, "VALIDATION_ERROR", "A valid role is required.");
@@ -463,6 +526,57 @@ router.put("/:id", (req, res) => {
         return;
       }
       patch.roleId = roleId;
+      resolvedRoleKey = roleRow.roleKey ?? null;
+    }
+
+    // Sprint 28 — kitchen assignment via Staff Management. Only valid for Kitchen
+    // Staff. When a user's role changes away from KITCHEN_STAFF we clear any
+    // stale kitchen_id automatically so old assignments don't leak to other roles.
+    let kitchenIdChanged = false;
+    if (Object.prototype.hasOwnProperty.call(body, "kitchen_id")) {
+      const raw = body.kitchen_id;
+      if (resolvedRoleKey !== "KITCHEN_STAFF") {
+        sendError(
+          res,
+          400,
+          "INVALID_KITCHEN",
+          "Kitchen assignment is only available for Kitchen Staff users."
+        );
+        return;
+      }
+      if (raw === null || raw === undefined || raw === "") {
+        patch.kitchenId = null;
+        kitchenIdChanged = (current.kitchenId ?? null) !== null;
+      } else {
+        const parsed = typeof raw === "number" ? raw : Number.parseInt(String(raw), 10);
+        if (!Number.isInteger(parsed)) {
+          sendError(res, 400, "INVALID_KITCHEN", "kitchen_id must be an integer or null.");
+          return;
+        }
+        if (!current.branchId) {
+          sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "User has no branch — cannot assign a kitchen.");
+          return;
+        }
+        const kitchen = db
+          .select({ id: kitchens.id, isActive: kitchens.isActive })
+          .from(kitchens)
+          .where(and(eq(kitchens.id, parsed), eq(kitchens.branchId, current.branchId)))
+          .get();
+        if (!kitchen) {
+          sendError(res, 400, "INVALID_KITCHEN", "Selected kitchen does not exist for this branch.");
+          return;
+        }
+        if (kitchen.isActive !== 1) {
+          sendError(res, 400, "KITCHEN_INACTIVE", "Selected kitchen is inactive.");
+          return;
+        }
+        patch.kitchenId = parsed;
+        kitchenIdChanged = (current.kitchenId ?? null) !== parsed;
+      }
+    } else if (roleId !== undefined && resolvedRoleKey !== "KITCHEN_STAFF" && current.kitchenId != null) {
+      // Role moved away from Kitchen Staff — clear any stale assignment automatically.
+      patch.kitchenId = null;
+      kitchenIdChanged = true;
     }
 
     if (Object.prototype.hasOwnProperty.call(body, "pin")) {
@@ -515,14 +629,18 @@ router.put("/:id", (req, res) => {
           username: users.username,
           roleId: users.roleId,
           roleName: roles.name,
+          roleKey: roles.roleKey,
           isActive: users.isActive,
           pin: users.pin,
           shift: users.shift,
+          kitchenId: users.kitchenId,
+          kitchenName: kitchens.name,
           createdAt: users.createdAt,
           updatedAt: users.updatedAt,
         })
         .from(users)
         .innerJoin(roles, eq(users.roleId, roles.id))
+        .leftJoin(kitchens, eq(users.kitchenId, kitchens.id))
         .where(eq(users.id, id))
         .get();
       sendSuccess(res, serializeStaff(unchanged!));
@@ -555,14 +673,18 @@ router.put("/:id", (req, res) => {
         username: users.username,
         roleId: users.roleId,
         roleName: roles.name,
+        roleKey: roles.roleKey,
         isActive: users.isActive,
         pin: users.pin,
         shift: users.shift,
+        kitchenId: users.kitchenId,
+        kitchenName: kitchens.name,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
       .from(users)
       .innerJoin(roles, eq(users.roleId, roles.id))
+      .leftJoin(kitchens, eq(users.kitchenId, kitchens.id))
       .where(eq(users.id, id))
       .get();
 
@@ -583,6 +705,26 @@ router.put("/:id", (req, res) => {
       oldValue: serializeStaff(beforePublic),
       newValue: serializeStaff(updated),
     });
+
+    if (kitchenIdChanged) {
+      insertAuditLog({
+        userId: Number.isFinite(userId) ? userId : null,
+        branchId: current.branchId,
+        action: "STAFF_KITCHEN_ASSIGNED",
+        entityType: "staff",
+        entityId: id,
+        oldValue: { kitchen_id: current.kitchenId ?? null },
+        newValue: { kitchen_id: updated.kitchenId ?? null },
+      });
+      if (current.branchId) {
+        recordSyncEventFromRequest(req, "KITCHEN_UPDATED", {
+          branch_id: current.branchId,
+          staff_id: id,
+          kitchen_id: updated.kitchenId ?? null,
+        });
+        emitKitchenUpdated({ branch_id: current.branchId, staff_id: id, kitchen_id: updated.kitchenId ?? null });
+      }
+    }
 
     sendSuccess(res, serializeStaff(updated));
   } catch (e) {

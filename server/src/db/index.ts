@@ -186,6 +186,157 @@ const ensureOrderItemsFoodReadyNotifiedAtColumn = (database: InstanceType<typeof
   database.exec(`ALTER TABLE order_items ADD COLUMN food_ready_notified_at text`);
 };
 
+/** Sprint 27 follow-up — ensure `kot_batches.kitchen_started_at` exists on older
+ *  DBs so the per-batch "Mark in process" UI works without a fresh migration run.
+ *  Backfills any batch whose order is currently IN_PROCESS so live workflows
+ *  don't regress when this code first runs against an existing DB. */
+const ensureKotBatchKitchenStartedColumn = (database: InstanceType<typeof Database>): void => {
+  const cols = tableColumnNames(database, "kot_batches");
+  if (cols.size === 0) {
+    return;
+  }
+  if (!cols.has("kitchen_started_at")) {
+    database.exec(`ALTER TABLE kot_batches ADD COLUMN kitchen_started_at text`);
+    database.exec(`
+      UPDATE kot_batches
+      SET kitchen_started_at = (datetime('now'))
+      WHERE kitchen_started_at IS NULL
+        AND EXISTS (
+          SELECT 1 FROM orders o WHERE o.id = kot_batches.order_id AND o.status = 'IN_PROCESS'
+        )
+    `);
+  }
+};
+
+/**
+ * Sprint 28 — ensure the multi-kitchen tables, the kitchen_id link columns, and
+ * the per-branch seed all exist on older local DBs. Mirrors the SQL in
+ * `0036_sprint28_multi_kitchen_routing.sql` so dev environments that opened the
+ * app between the schema landing and the migration runner picking up the new
+ * file still boot into a working state.
+ */
+const ensureSprint28KitchenInfrastructure = (database: InstanceType<typeof Database>): void => {
+  const hasBranches = database
+    .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'branches'`)
+    .get();
+  if (!hasBranches) {
+    return;
+  }
+
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS kitchens (
+      id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+      branch_id text NOT NULL,
+      name text NOT NULL,
+      mode text DEFAULT 'SINGULAR' NOT NULL,
+      floor_id integer,
+      is_active integer DEFAULT 1 NOT NULL,
+      created_at text DEFAULT (datetime('now')) NOT NULL,
+      updated_at text DEFAULT (datetime('now')) NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_kitchens_branch ON kitchens (branch_id, is_active);
+    CREATE INDEX IF NOT EXISTS idx_kitchens_floor ON kitchens (floor_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS kitchens_branch_name_unique ON kitchens (branch_id, name);
+    CREATE TABLE IF NOT EXISTS branch_kitchen_config (
+      id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+      branch_id text NOT NULL,
+      mode text DEFAULT 'SINGULAR' NOT NULL,
+      updated_at text DEFAULT (datetime('now')) NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS branch_kitchen_config_branch_unique ON branch_kitchen_config (branch_id);
+  `);
+
+  const addCol = (table: string, col: string, ddl: string): void => {
+    const cols = tableColumnNames(database, table);
+    if (cols.size > 0 && !cols.has(col)) {
+      database.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+    }
+  };
+  addCol("items", "kitchen_id", "kitchen_id integer");
+  addCol("items", "deactivated_with_kitchen", "deactivated_with_kitchen integer DEFAULT 0 NOT NULL");
+  addCol("users", "kitchen_id", "kitchen_id integer");
+  addCol("kot_batches", "kitchen_id", "kitchen_id integer");
+  addCol("kitchens", "is_main", "is_main integer DEFAULT 0 NOT NULL");
+  addCol("kitchens", "fallback_kitchen_id", "fallback_kitchen_id integer");
+  addCol("kitchens", "deactivated_by_mode_switch", "deactivated_by_mode_switch integer DEFAULT 0 NOT NULL");
+  addCol("kitchens", "pending_singular_activation", "pending_singular_activation integer DEFAULT 0 NOT NULL");
+
+  // Seed SINGULAR config + Main Kitchen for every branch that doesn't have one.
+  database.exec(`
+    INSERT INTO branch_kitchen_config (branch_id, mode, updated_at)
+    SELECT b.id, 'SINGULAR', datetime('now')
+    FROM branches b
+    WHERE NOT EXISTS (SELECT 1 FROM branch_kitchen_config c WHERE c.branch_id = b.id);
+    INSERT INTO kitchens (branch_id, name, mode, floor_id, is_active, is_main, pending_singular_activation, deactivated_by_mode_switch, created_at, updated_at)
+    SELECT b.id, 'Main Kitchen', 'SINGULAR',
+      COALESCE(
+        (SELECT f.id FROM floors f WHERE f.branch_id = b.id AND f.is_default = 1 ORDER BY f.id ASC LIMIT 1),
+        (SELECT MIN(f2.id) FROM floors f2 WHERE f2.branch_id = b.id)
+      ),
+      1, 1, 0, 0, datetime('now'), datetime('now')
+    FROM branches b
+    WHERE NOT EXISTS (SELECT 1 FROM kitchens k WHERE k.branch_id = b.id)
+      AND EXISTS (SELECT 1 FROM floors f3 WHERE f3.branch_id = b.id);
+  `);
+
+  database.exec(`
+    UPDATE kot_batches
+    SET kitchen_id = (
+      SELECT k.id FROM kitchens k
+      WHERE k.branch_id = kot_batches.branch_id
+      ORDER BY k.id ASC LIMIT 1
+    )
+    WHERE kitchen_id IS NULL;
+  `);
+
+  const rolesCols = tableColumnNames(database, "roles");
+  if (rolesCols.has("role_key")) {
+    database.exec(`
+      UPDATE users
+      SET kitchen_id = (
+        SELECT k.id FROM kitchens k
+        WHERE k.branch_id = users.branch_id
+        ORDER BY k.id ASC LIMIT 1
+      )
+      WHERE kitchen_id IS NULL
+        AND branch_id IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM roles r
+          WHERE r.id = users.role_id AND r.role_key = 'KITCHEN_STAFF'
+        );
+      INSERT INTO role_permissions (role_id, branch_id, permission, granted)
+      SELECT r.id, r.branch_id, 'CAN_MANAGE_KITCHENS', 1
+      FROM roles r
+      WHERE r.role_key IN ('ADMIN', 'MANAGER')
+        AND NOT EXISTS (
+          SELECT 1 FROM role_permissions rp
+          WHERE rp.role_id = r.id AND rp.permission = 'CAN_MANAGE_KITCHENS'
+        );
+    `);
+  }
+};
+
+/** Sprint 26 — ensure `merged_tables` is branch-scoped on older DBs and the supporting
+ *  indexes exist. The migration runner usually handles this; this guard makes startup
+ *  resilient if a dev DB predates the migrations folder. */
+const ensureMergedTablesBranchColumn = (database: InstanceType<typeof Database>): void => {
+  const cols = database.prepare(`PRAGMA table_info(merged_tables)`).all() as { name: string }[];
+  if (cols.length === 0) {
+    // merged_tables itself hasn't been created yet; the migration runner will handle it.
+    return;
+  }
+  if (!cols.some((c) => c.name === "branch_id")) {
+    database.exec(`ALTER TABLE merged_tables ADD COLUMN branch_id text`);
+    database.exec(`
+      UPDATE merged_tables
+      SET branch_id = (SELECT o.branch_id FROM orders o WHERE o.id = merged_tables.order_id)
+      WHERE branch_id IS NULL
+    `);
+  }
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_merged_tables_branch ON merged_tables (branch_id, is_active)`);
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_merged_members_table ON merged_table_members (table_id)`);
+};
+
 /** Sprint 21B — ensure new banquet columns exist on older local DBs. */
 const ensureSprint21BBanquetColumns = (database: InstanceType<typeof Database>): void => {
   const banquetCols = tableColumnNames(database, "banquets");
@@ -421,6 +572,9 @@ export const initializeDatabase = (userDataPath: string): AppDatabase => {
   ensureSprint22Foundation(sqlite);
   ensureOrdersFoodReadyNotifiedAtColumn(sqlite);
   ensureOrderItemsFoodReadyNotifiedAtColumn(sqlite);
+  ensureMergedTablesBranchColumn(sqlite);
+  ensureKotBatchKitchenStartedColumn(sqlite);
+  ensureSprint28KitchenInfrastructure(sqlite);
 
   runSeedIfNeeded(drizzleDb);
 

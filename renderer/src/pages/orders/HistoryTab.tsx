@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Filter } from "lucide-react";
@@ -30,6 +30,9 @@ interface HistoryOrderRow {
   table_name: string | null;
   customer_name: string | null;
   created_at: string;
+  completed_at: string | null;
+  cancelled_at: string | null;
+  billed_at: string | null;
   created_by_name: string | null;
   receipt_id: number | null;
   total_paise: number;
@@ -43,6 +46,8 @@ interface HistoryResponse {
   limit: number;
 }
 
+type HistorySegment = "active" | "past";
+
 const useDebounced = <T,>(value: T, ms: number): T => {
   const [d, setD] = useState(value);
   useEffect(() => {
@@ -50,6 +55,24 @@ const useDebounced = <T,>(value: T, ms: number): T => {
     return () => window.clearTimeout(t);
   }, [value, ms]);
   return d;
+};
+
+/**
+ * SQLite's `datetime('now')` stores text like "2026-05-13 12:55:07" in UTC but
+ * without a trailing 'Z'. Passing it straight to `new Date(...)` causes most
+ * runtimes to interpret it as local time, which made the History table display
+ * the raw UTC value instead of the operator's local time. Normalize anything
+ * that's missing a timezone marker to explicit UTC before formatting.
+ */
+const toUtcDate = (iso: string): Date => {
+  if (!iso) {
+    return new Date(NaN);
+  }
+  const trimmed = iso.trim();
+  if (/[zZ]$/.test(trimmed) || /[+-]\d{2}:?\d{2}$/.test(trimmed)) {
+    return new Date(trimmed);
+  }
+  return new Date(`${trimmed.replace(" ", "T")}Z`);
 };
 
 const formatListTime = (iso: string, timezone: string | undefined): string => {
@@ -61,12 +84,31 @@ const formatListTime = (iso: string, timezone: string | undefined): string => {
       year: "numeric",
       hour: "2-digit",
       minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    }).format(new Date(iso));
+      hour12: true,
+    }).format(toUtcDate(iso));
   } catch {
-    return new Date(iso).toLocaleString();
+    return toUtcDate(iso).toLocaleString();
   }
+};
+
+/**
+ * Choose the most meaningful timestamp to show in the "When" column based on
+ * the row's effective status. BILLED rows show when the bill was generated,
+ * CANCELLED rows show when the order was cancelled, COMPLETED rows show when
+ * the kitchen marked it complete, and everything else falls back to the
+ * order's created_at.
+ */
+const pickDisplayTimestamp = (row: HistoryOrderRow): string => {
+  if (row.status === "BILLED" && row.billed_at) {
+    return row.billed_at;
+  }
+  if (row.status === "CANCELLED" && row.cancelled_at) {
+    return row.cancelled_at;
+  }
+  if (row.status === "COMPLETED" && row.completed_at) {
+    return row.completed_at;
+  }
+  return row.created_at;
 };
 
 const orderTypeLabel = (t: string): string => {
@@ -82,10 +124,13 @@ const orderTypeLabel = (t: string): string => {
   return t;
 };
 
-const STATUS_OPTS = [
+const ACTIVE_STATUS_OPTS = [
   { code: "PENDING", label: "Pending" },
   { code: "IN_PROCESS", label: "In Process" },
   { code: "COMPLETED", label: "Completed" },
+];
+
+const PAST_STATUS_OPTS = [
   { code: "BILLED", label: "Billed" },
   { code: "CANCELLED", label: "Cancelled" },
 ];
@@ -146,6 +191,7 @@ export const HistoryTab = ({
   const setHistoryFilters = useOrdersStore((s) => s.setHistoryFilters);
   const resetHistoryFilters = useOrdersStore((s) => s.resetHistoryFilters);
 
+  const [segment, setSegment] = useState<HistorySegment>("past");
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounced(search, 300);
   const [page, setPage] = useState(1);
@@ -160,9 +206,35 @@ export const HistoryTab = ({
     }
   }, [filterOpen, filters]);
 
+  const statusOptions = useMemo(
+    () => (segment === "active" ? ACTIVE_STATUS_OPTS : PAST_STATUS_OPTS),
+    [segment]
+  );
+
+  // Switching segments must (a) snap pagination back to page 1 and
+  // (b) drop any status filters from the *other* bucket so the new tab
+  // doesn't silently render an empty list (e.g. "Active" with CANCELLED still
+  // selected).
+  const switchSegment = useCallback(
+    (next: HistorySegment): void => {
+      if (next === segment) {
+        return;
+      }
+      const allowed = (next === "active" ? ACTIVE_STATUS_OPTS : PAST_STATUS_OPTS).map((s) => s.code);
+      const pruned = filters.statusCodes.filter((c) => allowed.includes(c));
+      if (pruned.length !== filters.statusCodes.length) {
+        setHistoryFilters({ statusCodes: pruned });
+      }
+      setSegment(next);
+      setPage(1);
+    },
+    [segment, filters.statusCodes, setHistoryFilters]
+  );
+
   const buildQuery = useCallback((): string => {
     const p = new URLSearchParams();
     p.set("history", "1");
+    p.set("segment", segment);
     p.set("time_preset", filters.timePreset);
     if (filters.pastHourAddon) {
       p.set("past_hour", "1");
@@ -186,7 +258,7 @@ export const HistoryTab = ({
     p.set("page", String(page));
     p.set("limit", "25");
     return p.toString();
-  }, [filters, debouncedSearch, page]);
+  }, [filters, debouncedSearch, page, segment]);
 
   const fetchList = useCallback(async (): Promise<void> => {
     if (!token) {
@@ -198,7 +270,11 @@ export const HistoryTab = ({
       const res = await apiGet<HistoryResponse>(`/api/orders?${q}`, token);
       setData(res);
     } catch (e) {
-      setData(null);
+      if (e instanceof ApiError && e.code === "FORBIDDEN") {
+        setData({ orders: [], total_count: 0, total_pages: 1, page: 1, limit: 25 });
+      } else {
+        setData(null);
+      }
     } finally {
       setLoading(false);
     }
@@ -212,11 +288,37 @@ export const HistoryTab = ({
     setDraft(defaultHistoryFilters());
   };
 
+  const applyDraftFilters = (): void => {
+    setHistoryFilters(draft);
+    setPage(1);
+    setFilterOpen(false);
+  };
+
   const badgeCount = countActiveFilters(filters);
+
+  const segmentButton = (id: HistorySegment, label: string): JSX.Element => {
+    const isActive = segment === id;
+    return (
+      <button
+        key={id}
+        type="button"
+        onClick={() => switchSegment(id)}
+        className={`px-3 py-1.5 text-sm font-medium transition-colors ${
+          isActive ? "bg-accent text-bg-page" : "bg-bg-card text-fg-muted hover:text-fg-white"
+        }`}
+      >
+        {label}
+      </button>
+    );
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex overflow-hidden rounded-md border border-bg-modal">
+          {segmentButton("active", "Active")}
+          {segmentButton("past", "Past")}
+        </div>
         <Input
           placeholder="Search order ID, customer, table, staff…"
           value={search}
@@ -234,8 +336,9 @@ export const HistoryTab = ({
           open={filterOpen}
           onOpenChange={(o) => {
             if (!o) {
-              setHistoryFilters(draft);
-              setPage(1);
+              // Closing via outside-click / escape discards the draft — only
+              // the explicit "Apply Filters" button commits changes.
+              setDraft({ ...filters });
             }
             setFilterOpen(o);
           }}
@@ -303,9 +406,11 @@ export const HistoryTab = ({
                   </div>
                 </section>
                 <section>
-                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-fg-muted">Status</p>
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-fg-muted">
+                    Status ({segment === "active" ? "Active orders" : "Past orders"})
+                  </p>
                   <div className="grid gap-2">
-                    {STATUS_OPTS.map((s) => (
+                    {statusOptions.map((s) => (
                       <label key={s.code} className="flex cursor-pointer items-center gap-2 text-sm text-fg-white">
                         <input
                           type="checkbox"
@@ -371,7 +476,7 @@ export const HistoryTab = ({
                 <Button type="button" variant="secondary" onClick={clearAllDraft}>
                   Clear All
                 </Button>
-                <Button type="button" className="bg-accent text-bg-page hover:brightness-110" onClick={() => setFilterOpen(false)}>
+                <Button type="button" className="bg-accent text-bg-page hover:brightness-110" onClick={applyDraftFilters}>
                   Apply Filters
                 </Button>
               </div>
@@ -384,7 +489,9 @@ export const HistoryTab = ({
 
       {!loading && data && data.orders.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
-          <p className="text-fg-muted">No orders match your search.</p>
+          <p className="text-fg-muted">
+            {segment === "active" ? "No active orders match your search." : "No past orders match your search."}
+          </p>
           <Button
             type="button"
             variant="secondary"
@@ -409,7 +516,7 @@ export const HistoryTab = ({
                   <th className="px-3 py-2">Type</th>
                   <th className="px-3 py-2">Table / Ref</th>
                   <th className="px-3 py-2">Customer</th>
-                  <th className="px-3 py-2">When</th>
+                  <th className="px-3 py-2">{segment === "active" ? "Placed" : "Finalized"}</th>
                   <th className="px-3 py-2">Status</th>
                   <th className="px-3 py-2">Total</th>
                   <th className="px-3 py-2">Receipt</th>
@@ -420,6 +527,7 @@ export const HistoryTab = ({
                   const sb = orderStatusBadge(row.status);
                   const ref =
                     row.order_type === "DINE_IN" ? row.table_name ?? "—" : row.customer_name?.trim() || "N/A";
+                  const whenIso = pickDisplayTimestamp(row);
                   return (
                     <tr key={row.id} className="border-t border-bg-modal/50 hover:bg-bg-card/50">
                       <td className="px-3 py-2">
@@ -430,7 +538,7 @@ export const HistoryTab = ({
                       <td className="px-3 py-2 text-fg-white">{orderTypeLabel(row.order_type)}</td>
                       <td className="px-3 py-2 text-fg-muted">{ref}</td>
                       <td className="px-3 py-2 text-fg-muted">{row.customer_name?.trim() || "—"}</td>
-                      <td className="px-3 py-2 text-fg-muted whitespace-nowrap">{formatListTime(row.created_at, timezone)}</td>
+                      <td className="px-3 py-2 text-fg-muted whitespace-nowrap">{formatListTime(whenIso, timezone)}</td>
                       <td className="px-3 py-2">
                         <span className={`rounded px-2 py-0.5 text-xs font-medium ${sb.className}`}>{sb.label}</span>
                       </td>

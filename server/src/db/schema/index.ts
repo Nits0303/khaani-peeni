@@ -4,6 +4,7 @@ export * from "./branches";
 export * from "./customers";
 export * from "./discounts";
 export * from "./infrastructure";
+export * from "./kitchens";
 export * from "./loyalty";
 export * from "./menu";
 export * from "./notices";
@@ -25,6 +26,7 @@ import * as branches from "./branches";
 import * as customers from "./customers";
 import * as discounts from "./discounts";
 import * as infrastructure from "./infrastructure";
+import * as kitchens from "./kitchens";
 import * as loyalty from "./loyalty";
 import * as menu from "./menu";
 import * as notices from "./notices";
@@ -47,6 +49,7 @@ export const schema = {
   ...customers,
   ...discounts,
   ...infrastructure,
+  ...kitchens,
   ...loyalty,
   ...menu,
   ...notices,

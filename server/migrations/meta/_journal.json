@@ -232,6 +232,48 @@
       "when": 1779000000000,
       "tag": "0032_order_items_food_ready_notified_at",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1779100000000,
+      "tag": "0033_sprint26_merge_tables_permission",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1779200000000,
+      "tag": "0034_sprint26_merge_tables_branch_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1779300000000,
+      "tag": "0035_sprint27_kot_batch_kitchen_started",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1779400000000,
+      "tag": "0036_sprint28_multi_kitchen_routing",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1779500000000,
+      "tag": "0037_floors_default_main",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1779600000000,
+      "tag": "0038_sprint28a_kitchen_routing",
+      "breakpoints": true
     }
   ]
 }

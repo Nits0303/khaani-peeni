@@ -112,6 +112,11 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
         label: "CAN_VIEW_AUDIT_LOGS",
         description: "View the Audit and Activity Logs sub-section (read-only)",
       },
+      {
+        id: "CAN_MANAGE_KITCHENS",
+        label: "CAN_MANAGE_KITCHENS",
+        description: "Manage kitchen stations, routing mode, and kitchen staff assignments",
+      },
     ],
   },
 ];

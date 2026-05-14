@@ -49,6 +49,8 @@ type DashboardSummary = {
     floor_name: string;
     status: "FREE" | "OCCUPIED" | "BILLING_PENDING";
     occupied_since: string | null;
+    /** Sprint 26 — true when this table is part of an active merge group. */
+    is_merged?: boolean;
   }[];
   live_order_count: number;
   low_stock_alert_count: number;
@@ -542,28 +544,36 @@ export const DashboardPage = (): JSX.Element => {
                 <div key={floor.floorName}>
                   <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-fg-muted">{floor.floorName}</p>
                   <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
-                    {floor.tables.map((t) => (
-                      <button
-                        key={t.table_id}
-                        type="button"
-                        onClick={() => navigate(`/orders?table_id=${t.table_id}`)}
-                        className={`rounded border p-2 text-left ${
-                          t.status === "FREE"
-                            ? "border-fg-green/60"
-                            : t.status === "BILLING_PENDING"
-                              ? "border-fg-yellow/60"
-                              : "border-fg-red/60"
-                        }`}
-                      >
-                        <p className="text-sm font-medium text-fg-white">{t.table_name}</p>
-                        <p className="text-xs text-fg-muted">{t.status.replace(/_/g, " ")}</p>
-                        {t.occupied_since ? (
-                          <p className="text-xs text-fg-muted">
-                            Since {formatRelativeTime(parseServerTimeMs(t.occupied_since) ?? Date.now())}
-                          </p>
-                        ) : null}
-                      </button>
-                    ))}
+                    {floor.tables.map((t) => {
+                      const isMerged = Boolean(t.is_merged);
+                      const borderClass = isMerged
+                        ? ""
+                        : t.status === "FREE"
+                          ? "border-fg-green/60"
+                          : t.status === "BILLING_PENDING"
+                            ? "border-fg-yellow/60"
+                            : "border-fg-red/60";
+                      const inlineStyle = isMerged
+                        ? { borderColor: "#C8B8E8", background: "rgba(200, 184, 232, 0.12)" }
+                        : undefined;
+                      return (
+                        <button
+                          key={t.table_id}
+                          type="button"
+                          onClick={() => navigate(`/orders?table_id=${t.table_id}`)}
+                          className={`rounded border p-2 text-left ${borderClass}`}
+                          style={inlineStyle}
+                        >
+                          <p className="text-sm font-medium text-fg-white">{t.table_name}</p>
+                          <p className="text-xs text-fg-muted">{isMerged ? "MERGED" : t.status.replace(/_/g, " ")}</p>
+                          {t.occupied_since ? (
+                            <p className="text-xs text-fg-muted">
+                              Since {formatRelativeTime(parseServerTimeMs(t.occupied_since) ?? Date.now())}
+                            </p>
+                          ) : null}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               ))}

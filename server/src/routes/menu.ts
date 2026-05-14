@@ -1,13 +1,16 @@
 import { Router } from "express";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { getDb, getSqlite } from "../db";
+import { kitchens } from "../db/schema/kitchens";
 import { categories, items, modifiers, variants } from "../db/schema/menu";
 import { orderItemModifiers, orderItems } from "../db/schema/orders";
 import { insertAuditLog } from "../lib/audit-log";
 import { sendError, sendSuccess } from "../lib/api-response";
 import { toDisplayName } from "../lib/display-name";
 import { emitMenuChanged } from "../lib/menu-events";
+import { emitKitchenUpdated } from "../lib/order-events";
 import { checkPermission } from "../lib/permissions";
+import { recordSyncEventFromRequest } from "../lib/sync-event";
 import { registerMenuPosAndRecipeRoutes } from "./menu-pos-and-recipes";
 
 const router = Router();
@@ -516,6 +519,97 @@ router.put("/items/bulk-price", (req, res) => {
   sendSuccess(res, { variantsUpdated: variantRows.length });
 });
 
+/**
+ * Sprint 28 — bulk kitchen assignment. Sets a single kitchen_id on every supplied
+ * item in the active branch. Skips items already pointing at the target kitchen
+ * so we can audit the actual count of changes. Validated against the active
+ * branch context so cross-branch leakage is impossible.
+ */
+router.put("/items/bulk-kitchen", (req, res) => {
+  if (!checkPermission(req, res, "ACCESS_MENU")) {
+    return;
+  }
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
+  const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+  const idsRaw = body.item_ids;
+  const kitchenIdRaw = body.kitchen_id;
+  if (!Array.isArray(idsRaw) || idsRaw.length === 0) {
+    sendError(res, 400, "INVALID_BODY", "item_ids must be a non-empty array.");
+    return;
+  }
+  const kitchenIdNum =
+    typeof kitchenIdRaw === "number" ? kitchenIdRaw : Number.parseInt(String(kitchenIdRaw ?? ""), 10);
+  if (!Number.isInteger(kitchenIdNum)) {
+    sendError(res, 400, "INVALID_BODY", "kitchen_id is required.");
+    return;
+  }
+  const itemIds = [
+    ...new Set(idsRaw.map((x) => Number(x)).filter((n) => Number.isInteger(n))),
+  ];
+  if (itemIds.length === 0) {
+    sendError(res, 400, "INVALID_BODY", "No valid item ids.");
+    return;
+  }
+  const db = getDb();
+  const kitchen = db
+    .select({ id: kitchens.id, isActive: kitchens.isActive })
+    .from(kitchens)
+    .where(and(eq(kitchens.id, kitchenIdNum), eq(kitchens.branchId, branchId)))
+    .get();
+  if (!kitchen) {
+    sendError(res, 400, "INVALID_KITCHEN", "Selected kitchen does not exist for this branch.");
+    return;
+  }
+  if (kitchen.isActive !== 1) {
+    sendError(res, 400, "KITCHEN_INACTIVE", "Selected kitchen is inactive.");
+    return;
+  }
+  const before = db
+    .select({ id: items.id, kitchenId: items.kitchenId })
+    .from(items)
+    .where(and(eq(items.branchId, branchId), inArray(items.id, itemIds)))
+    .all();
+  if (before.length !== itemIds.length) {
+    sendError(res, 400, "INVALID_BODY", "One or more items do not belong to this branch.");
+    return;
+  }
+  const toChange = before.filter((r) => (r.kitchenId ?? null) !== kitchenIdNum).map((r) => r.id);
+
+  const sqlite = getSqlite();
+  sqlite.transaction(() => {
+    if (toChange.length > 0) {
+      db.update(items)
+        .set({ kitchenId: kitchenIdNum, updatedAt: sql`(datetime('now'))` })
+        .where(and(eq(items.branchId, branchId), inArray(items.id, toChange)))
+        .run();
+    }
+  })();
+
+  insertAuditLog({
+    userId: getUserId(req),
+    branchId,
+    action: "BULK_KITCHEN_ASSIGNED",
+    entityType: "item",
+    entityId: null,
+    oldValue: null,
+    newValue: { kitchen_id: kitchenIdNum, item_ids: itemIds, changed_count: toChange.length },
+  });
+  recordSyncEventFromRequest(req, "KITCHEN_UPDATED", {
+    branch_id: branchId,
+    kitchen_id: kitchenIdNum,
+    bulk_item_count: toChange.length,
+  });
+  emitKitchenUpdated({ branch_id: branchId, kitchen_id: kitchenIdNum });
+  for (const iid of toChange) {
+    emitMenuChanged("item", iid, "UPDATED");
+  }
+
+  sendSuccess(res, { updated_count: toChange.length });
+});
+
 router.get("/items", (req, res) => {
   const branchId = requireBranchId(req, res);
   if (!branchId) {
@@ -567,6 +661,7 @@ router.get("/items", (req, res) => {
       showInMenu: Boolean(itemRow.showInMenu),
       isActive: Boolean(itemRow.isActive),
       sortOrder: itemRow.sortOrder,
+      kitchenId: itemRow.kitchenId ?? null,
       incomplete,
       incompleteReason,
       variants: vRows.map(mapVariantRow),
@@ -594,6 +689,9 @@ router.post("/items", (req, res) => {
     typeof body.default_variant_name === "string" && body.default_variant_name.trim() !== ""
       ? toDisplayName(body.default_variant_name)
       : "Regular";
+  const isTaxableRaw = body.is_taxable;
+  const isTaxable =
+    isTaxableRaw === false || isTaxableRaw === 0 || isTaxableRaw === "false" || isTaxableRaw === "0" ? 0 : 1;
 
   if (!Number.isInteger(categoryId)) {
     sendError(res, 400, "INVALID_CATEGORY", "category_id is required.");
@@ -633,7 +731,7 @@ router.post("/items", (req, res) => {
           branchId,
           categoryId,
           name: nameRaw,
-          isTaxable: 1,
+          isTaxable,
           showInMenu: 1,
           isActive: 1,
           sortOrder: Number(maxSort) + 1,
@@ -675,7 +773,7 @@ router.post("/items", (req, res) => {
     newValue: {
       name: created.name,
       categoryId: created.categoryId,
-      isTaxable: true,
+      isTaxable: Boolean(created.isTaxable),
       showInMenu: true,
       isActive: true,
       defaultVariant: defaultVariantNameRaw,
@@ -714,6 +812,7 @@ router.post("/items", (req, res) => {
     showInMenu: Boolean(created.showInMenu),
     isActive: Boolean(created.isActive),
     sortOrder: created.sortOrder,
+    kitchenId: created.kitchenId ?? null,
     incomplete,
     incompleteReason,
     variants: vRows.map(mapVariantRow),
@@ -737,7 +836,9 @@ router.put("/items/:id", (req, res) => {
     sendError(res, 404, "NOT_FOUND", "Item not found.");
     return;
   }
-  const updates: Partial<Pick<typeof items.$inferInsert, "name" | "isTaxable" | "showInMenu" | "isActive" | "sortOrder">> = {};
+  const updates: Partial<
+    Pick<typeof items.$inferInsert, "name" | "isTaxable" | "showInMenu" | "isActive" | "sortOrder" | "kitchenId">
+  > = {};
   if (typeof body.name === "string") {
     const n = toDisplayName(body.name);
     if (!n) {
@@ -762,6 +863,45 @@ router.put("/items/:id", (req, res) => {
       return;
     }
     updates.sortOrder = so;
+  }
+  // Sprint 28 — kitchen assignment. The field is only meaningful in FLOOR_LOCKED /
+  // UNIVERSAL mode, but we accept and persist the value in any mode so admins don't
+  // lose their setup when they toggle modes. Once assigned, the value can only be
+  // changed to another kitchen — explicit null is rejected.
+  if (Object.prototype.hasOwnProperty.call(body, "kitchen_id")) {
+    const raw = body.kitchen_id;
+    if (raw === null) {
+      sendError(
+        res,
+        400,
+        "INVALID_KITCHEN",
+        "Kitchen assignment cannot be cleared. Choose another kitchen instead."
+      );
+      return;
+    }
+    const parsed = typeof raw === "number" ? raw : Number.parseInt(String(raw ?? ""), 10);
+    if (!Number.isInteger(parsed)) {
+      sendError(res, 400, "INVALID_KITCHEN", "kitchen_id must be an integer.");
+      return;
+    }
+    if (current.branchId == null) {
+      sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Item has no branch — cannot assign a kitchen.");
+      return;
+    }
+    const kitchen = db
+      .select({ id: kitchens.id, isActive: kitchens.isActive })
+      .from(kitchens)
+      .where(and(eq(kitchens.id, parsed), eq(kitchens.branchId, current.branchId)))
+      .get();
+    if (!kitchen) {
+      sendError(res, 400, "INVALID_KITCHEN", "Selected kitchen does not exist for this branch.");
+      return;
+    }
+    if (kitchen.isActive !== 1) {
+      sendError(res, 400, "KITCHEN_INACTIVE", "Selected kitchen is inactive.");
+      return;
+    }
+    updates.kitchenId = parsed;
   }
   if (Object.keys(updates).length === 0) {
     sendError(res, 400, "NO_CHANGES", "No valid fields to update.");
@@ -817,6 +957,29 @@ router.put("/items/:id", (req, res) => {
     });
     emitMenuChanged("item", id, "UPDATED");
   }
+  // Sprint 28 — separate audit row when the kitchen assignment actually changes.
+  // Keeps the existing "meaningful-change-only" audit rule intact and lets admins
+  // trace kitchen routing decisions independently of other item edits.
+  if ((updated.kitchenId ?? null) !== (current.kitchenId ?? null)) {
+    insertAuditLog({
+      userId,
+      branchId: current.branchId,
+      action: "ITEM_KITCHEN_ASSIGNED",
+      entityType: "item",
+      entityId: id,
+      oldValue: { kitchen_id: current.kitchenId ?? null },
+      newValue: { kitchen_id: updated.kitchenId ?? null },
+    });
+    if (current.branchId) {
+      recordSyncEventFromRequest(req, "KITCHEN_UPDATED", {
+        branch_id: current.branchId,
+        item_id: id,
+        kitchen_id: updated.kitchenId ?? null,
+      });
+      emitKitchenUpdated({ branch_id: current.branchId, item_id: id, kitchen_id: updated.kitchenId ?? null });
+    }
+    emitMenuChanged("item", id, "UPDATED");
+  }
   const vRows = db.select().from(variants).where(eq(variants.itemId, id)).orderBy(asc(variants.sortOrder)).all();
   const mRows = db.select().from(modifiers).where(eq(modifiers.itemId, id)).orderBy(asc(modifiers.id)).all();
   const { incomplete, incompleteReason } = computeIncomplete(vRows);
@@ -828,6 +991,7 @@ router.put("/items/:id", (req, res) => {
     showInMenu: Boolean(updated.showInMenu),
     isActive: Boolean(updated.isActive),
     sortOrder: updated.sortOrder,
+    kitchenId: updated.kitchenId ?? null,
     incomplete,
     incompleteReason,
     variants: vRows.map(mapVariantRow),

@@ -52,6 +52,8 @@ export type LayoutSection = {
 export type LayoutFloor = {
   id: number;
   name: string;
+  /** Branch default floor — always `Main Floor`; name cannot be changed via API. */
+  is_default?: boolean;
   sort_order: number;
   is_active: boolean;
   saved_zoom?: number | null;
@@ -69,11 +71,17 @@ export type InfrastructureLayoutResponse = {
   };
 };
 
+/**
+ * Sprint 25 + 26 — table canvas colour priority:
+ *   Occupied (pink-red) > Billing Pending (amber) > Reserved (lavender, applied as
+ *   reservation overlay in the canvas component) > Merged (soft violet) > Available
+ *   (teal-green). "locked" represents inactive tables and is grey.
+ */
 const TABLE_FILL: Record<TableCanvasStatus, string> = {
   available: "#B2DFCF",
   occupied: "#F4B8B8",
   billing: "#F9E0A0",
-  merged: "#C8D8F0",
+  merged: "#C8B8E8",
   locked: "#DCDCDC",
 };
 
@@ -81,7 +89,7 @@ const CHAIR_STROKE: Record<TableCanvasStatus, string> = {
   available: "#5A9A7A",
   occupied: "#C05050",
   billing: "#B07020",
-  merged: "#5A7A9A",
+  merged: "#7A60A8",
   locked: "#888888",
 };
 

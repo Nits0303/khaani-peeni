@@ -2,13 +2,19 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChefHat } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/hooks/useToast";
-import { ApiError, apiGet, apiPost, apiPut } from "@renderer/lib/api";
+import { ApiError, apiGet, apiPost } from "@renderer/lib/api";
 import { formatRunningElapsed } from "@renderer/pages/orders/elapsed-format";
 import { registerAsKitchenDisplay, subscribeRealtimeEvent, subscribeSocketConnect } from "@renderer/lib/realtime";
 import { useAuthStore } from "@renderer/stores/auth-store";
 import { useOrdersStore } from "@renderer/stores/orders-store";
 import { useSettingsStore } from "@renderer/stores/settings-store";
 import { kotBatchHasActionableKitchenLines } from "@shared/kot-kitchen-visibility";
+
+interface KitchenOption {
+  id: number;
+  name: string;
+  is_active: boolean;
+}
 
 export interface KotBatchPayload {
   id: number;
@@ -20,11 +26,21 @@ export interface KotBatchPayload {
   sent_by: number;
   order_type: string;
   order_status: string;
+  /**
+   * Sprint 27 follow-up — per-batch "in process" timestamp. NULL = the kitchen
+   * hasn't started this specific batch yet (button "Mark in process" still
+   * visible); ISO timestamp = started. This is decoupled from `order_status` so
+   * sibling batches under the same order can be in different states.
+   */
+  kitchen_started_at?: string | null;
   table_id: number | null;
   table_name: string | null;
   customer_name: string | null;
   customer_phone: string | null;
   token_number: number | null;
+  /** Sprint 28 — destination kitchen for this batch. */
+  kitchen_id?: number | null;
+  kitchen_name?: string | null;
   items: {
     order_item_id?: number;
     quantity: number;
@@ -70,6 +86,7 @@ const formatOrderType = (t: string): string => t.replace(/_/g, " ");
 
 export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
   const token = useAuthStore((s) => s.token);
+  const user = useAuthStore((s) => s.user);
   const timezone = useSettingsStore((s) => s.outlet.timezone ?? "UTC");
   const { showSuccess, showError } = useToast();
   const [batches, setBatches] = useState<KotBatchPayload[]>([]);
@@ -80,8 +97,63 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
    *  authoritative truth is `food_ready_notified_at` returned by the server on each line). */
   const [optimisticCookedItemIds, setOptimisticCookedItemIds] = useState<Record<number, true>>({});
 
+  // Sprint 28 — routing context. Kitchen Staff are locked to their assigned
+  // kitchen (or shown an empty state if unassigned); other roles get an "All
+  // Kitchens" selector that defaults to all and can be narrowed.
+  const isKitchenStaff = user?.roleKey === "KITCHEN_STAFF";
+  const assignedKitchenId = user?.kitchenId ?? null;
+  const [kitchens, setKitchens] = useState<KitchenOption[]>([]);
+  const [selectedKitchenId, setSelectedKitchenId] = useState<number | "ALL">(() =>
+    isKitchenStaff ? (assignedKitchenId ?? "ALL") : "ALL"
+  );
+
+  // When the user identity finishes loading, lock kitchen staff to their
+  // assigned kitchen so the filter never drifts to "ALL".
+  useEffect(() => {
+    if (isKitchenStaff) {
+      setSelectedKitchenId(assignedKitchenId ?? "ALL");
+    }
+  }, [isKitchenStaff, assignedKitchenId]);
+
+  const loadKitchens = useCallback(async (): Promise<void> => {
+    if (!token) {
+      return;
+    }
+    try {
+      const data = await apiGet<{ kitchens: KitchenOption[] }>("/api/kitchens?active_only=1", token);
+      setKitchens(data.kitchens);
+    } catch {
+      // Best-effort — empty list means we'll show "All Kitchens" only.
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void loadKitchens();
+  }, [loadKitchens]);
+
+  useEffect(() => {
+    return subscribeRealtimeEvent("KITCHEN_UPDATED", () => {
+      void loadKitchens();
+    });
+  }, [loadKitchens]);
+
+  const effectiveKitchenId: number | null =
+    isKitchenStaff
+      ? typeof selectedKitchenId === "number"
+        ? selectedKitchenId
+        : null
+      : typeof selectedKitchenId === "number"
+        ? selectedKitchenId
+        : null;
+
   const load = useCallback(async (opts?: { showLoading?: boolean }): Promise<void> => {
     if (!token) {
+      return;
+    }
+    // Kitchen Staff without an assignment never fetch — empty state is the truth.
+    if (isKitchenStaff && assignedKitchenId == null) {
+      setBatches([]);
+      setLoading(false);
       return;
     }
     const showLoading = opts?.showLoading !== false;
@@ -89,7 +161,11 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
       setLoading(true);
     }
     try {
-      const data = await apiGet<KotApiResponse>("/api/orders?include_kot_batches=1", token);
+      const params = new URLSearchParams({ include_kot_batches: "1" });
+      if (effectiveKitchenId != null) {
+        params.set("kitchen_id", String(effectiveKitchenId));
+      }
+      const data = await apiGet<KotApiResponse>(`/api/orders?${params.toString()}`, token);
       const list = (data.kot_batches ?? []).filter((b) => kotBatchHasActionableKitchenLines(b.items));
       useOrdersStore.getState().seedKotEventIdsFromList(list.map((b) => b.kot_event_id));
       setBatches(list);
@@ -101,7 +177,7 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
         setLoading(false);
       }
     }
-  }, [token]);
+  }, [token, isKitchenStaff, assignedKitchenId, effectiveKitchenId]);
 
   useEffect(() => {
     void load();
@@ -122,7 +198,11 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
     const pullQueued = (): void => {
       void (async () => {
         try {
-          await apiGet<KotApiResponse>("/api/orders?include_kot_batches=1&kot_status=QUEUED", token);
+          const params = new URLSearchParams({ include_kot_batches: "1", kot_status: "QUEUED" });
+          if (effectiveKitchenId != null) {
+            params.set("kitchen_id", String(effectiveKitchenId));
+          }
+          await apiGet<KotApiResponse>(`/api/orders?${params.toString()}`, token);
         } catch {
           /* ignore */
         }
@@ -130,13 +210,20 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
       })();
     };
     return subscribeSocketConnect(pullQueued);
-  }, [token, load]);
+  }, [token, load, effectiveKitchenId]);
 
   useEffect(() => {
     const off = subscribeRealtimeEvent("KOT_SENT", (raw) => {
       const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
       const batch = o?.batch as KotBatchPayload | undefined;
       if (!batch || typeof batch.id !== "number") {
+        return;
+      }
+      // Sprint 28 — drop events that aren't routed to this display's kitchen.
+      // Kitchen Staff with no kitchen assigned will never match (their
+      // `effectiveKitchenId` is null but `assignedKitchenId` is also null,
+      // which is handled by the early return in `load`).
+      if (effectiveKitchenId != null && (batch.kitchen_id ?? null) !== effectiveKitchenId) {
         return;
       }
       const eventId = typeof batch.kot_event_id === "string" && batch.kot_event_id.length > 0 ? batch.kot_event_id : null;
@@ -150,7 +237,7 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
       void load({ showLoading: false });
     });
     return off;
-  }, [load]);
+  }, [load, effectiveKitchenId]);
 
   useEffect(() => {
     const id = window.setInterval(() => setClock(new Date()), 1000);
@@ -177,9 +264,32 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
         if (st === "CANCELLED") {
           setBatches((prev) => prev.filter((b) => b.order_id !== oid));
         } else {
+          // Sprint 27 follow-up — only patch order_status. The kitchen card's
+          // "in process" indicator now comes from per-batch `kitchen_started_at`,
+          // so sibling batches don't get dragged along by an order-level change.
           setBatches((prev) => prev.map((b) => (b.order_id === oid ? { ...b, order_status: st } : b)));
         }
       }
+    });
+    return off;
+  }, []);
+
+  /**
+   * Sprint 27 follow-up — per-batch "started" socket event. Patches only the
+   * target batch on every connected kitchen display so multiple screens stay in
+   * sync without cascading to siblings.
+   */
+  useEffect(() => {
+    const off = subscribeRealtimeEvent("KOT_BATCH_STARTED", (raw) => {
+      const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+      const bidRaw = o?.batch_id ?? o?.batchId;
+      const startedRaw = o?.kitchen_started_at ?? o?.kitchenStartedAt;
+      const bid = typeof bidRaw === "number" ? bidRaw : Number.parseInt(String(bidRaw ?? ""), 10);
+      const started = typeof startedRaw === "string" ? startedRaw : "";
+      if (!Number.isFinite(bid) || !started) return;
+      setBatches((prev) =>
+        prev.map((b) => (b.id === bid ? { ...b, kitchen_started_at: started } : b))
+      );
     });
     return off;
   }, []);
@@ -198,14 +308,29 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
     }
   }, [clock, timezone]);
 
-  const markInProcess = async (orderId: number): Promise<void> => {
+  /**
+   * Sprint 27 follow-up — per-batch "Mark in process". Only the tapped batch
+   * flips to in-process; siblings under the same order stay queued until they
+   * are individually started. The first batch on a PENDING order also bumps
+   * the order's overall status to IN_PROCESS on the server side; subsequent
+   * batches don't re-bump.
+   */
+  const markBatchInProcess = async (orderId: number, batchId: number): Promise<void> => {
     if (!token) {
       return;
     }
+    // Optimistic update — patch only the target batch so the user sees instant feedback.
+    const now = new Date().toISOString();
+    setBatches((prev) =>
+      prev.map((b) => (b.id === batchId ? { ...b, kitchen_started_at: b.kitchen_started_at ?? now } : b))
+    );
     try {
-      await apiPut(`/api/orders/${orderId}/status`, { status: "IN_PROCESS" }, token);
-      setBatches((prev) => prev.map((b) => (b.order_id === orderId ? { ...b, order_status: "IN_PROCESS" } : b)));
+      await apiPost(`/api/orders/${orderId}/kot-batches/${batchId}/in-process`, {}, token);
     } catch (e) {
+      // Rollback the optimistic flip and surface the error.
+      setBatches((prev) =>
+        prev.map((b) => (b.id === batchId ? { ...b, kitchen_started_at: null } : b))
+      );
       setError(e instanceof ApiError ? e.message : "Update failed.");
     }
   };
@@ -238,12 +363,66 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
     );
   }
 
+  // Sprint 28 — Kitchen Staff without a kitchen assignment get a dedicated empty
+  // state explaining the situation instead of an ambiguous "no orders" view.
+  if (isKitchenStaff && assignedKitchenId == null) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-4 text-center text-fg-muted">
+        <ChefHat className="h-16 w-16 opacity-50" aria-hidden />
+        <p className="text-base font-medium text-fg-white">No kitchen assigned</p>
+        <p className="max-w-md text-sm">
+          Your account is set as Kitchen Staff but has not been assigned to a kitchen yet. Please ask an admin or
+          manager to assign you to a kitchen in Settings → Business Configuration.
+        </p>
+      </div>
+    );
+  }
+
+  const activeKitchenLabel = (() => {
+    if (typeof selectedKitchenId === "number") {
+      const k = kitchens.find((x) => x.id === selectedKitchenId);
+      return k?.name ?? `Kitchen #${selectedKitchenId}`;
+    }
+    return "All Kitchens";
+  })();
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <header className="mb-4 flex shrink-0 flex-col gap-1 rounded-xl border border-bg-modal bg-bg-card px-4 py-3">
-        <h1 className="text-lg font-semibold text-fg-yellow">Kitchen Display</h1>
-        <p className="text-sm text-fg-muted">{timeLine}</p>
-        <p className="text-xs text-fg-muted">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-lg font-semibold text-fg-yellow">Kitchen Display</h1>
+            <p className="text-sm text-fg-muted">
+              {timeLine}
+              {isKitchenStaff ? (
+                <span className="ml-2 rounded bg-accent/15 px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-accent">
+                  {activeKitchenLabel}
+                </span>
+              ) : null}
+            </p>
+          </div>
+          {!isKitchenStaff && kitchens.length > 0 ? (
+            <label className="flex items-center gap-2 text-sm text-fg-muted">
+              Showing:
+              <select
+                className="h-9 rounded-md border border-bg-modal bg-bg-card px-3 text-sm text-fg-white focus:outline-none focus:ring-2 focus:ring-accent"
+                value={selectedKitchenId === "ALL" ? "" : String(selectedKitchenId)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setSelectedKitchenId(v === "" ? "ALL" : Number.parseInt(v, 10));
+                }}
+              >
+                <option value="">All Kitchens</option>
+                {kitchens.map((k) => (
+                  <option key={k.id} value={String(k.id)}>
+                    {k.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+        </div>
+        <p className="mt-1 text-xs text-fg-muted">
           After a KOT appears, tap <span className="text-fg-white/90">Mark in process</span> when the kitchen starts the order. Then tap{" "}
           <span className="text-fg-white/90">Cooked — notify floor</span> next to each item once it is ready at the pass — only that item is
           marked cooked. <span className="text-fg-white/90">Mark complete</span> (guest served / ready for billing) is done in Orders by
@@ -262,7 +441,9 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
               b.order_type === "DINE_IN"
                 ? b.table_name ?? "Table"
                 : b.customer_name?.trim() || b.customer_phone || "Walk-in";
-            const inProcess = b.order_status === "IN_PROCESS";
+            // Sprint 27 follow-up — per-batch flag (not order_status) so sibling
+            // batches under the same order are tracked independently.
+            const inProcess = Boolean(b.kitchen_started_at);
             const hasActiveLines = kotBatchHasActionableKitchenLines(b.items);
             const showMarkInProcess = hasActiveLines && !inProcess && !b.is_cancellation;
             const canMarkLinesCooked = hasActiveLines && inProcess && !b.is_cancellation;
@@ -276,6 +457,11 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
                     <span className="font-semibold text-fg-white">KOT #{b.kot_number}</span>
                     {b.is_cancellation ? (
                       <span className="w-fit rounded bg-fg-red/25 px-2 py-0.5 text-xs font-semibold uppercase text-fg-red">Cancellation</span>
+                    ) : null}
+                    {b.kitchen_name && (!isKitchenStaff || selectedKitchenId === "ALL") ? (
+                      <span className="w-fit rounded bg-accent/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent">
+                        {b.kitchen_name}
+                      </span>
                     ) : null}
                   </div>
                   <span className={`rounded px-2 py-0.5 text-xs font-medium ${orderTypeBadgeClass(b.order_type)}`}>
@@ -352,7 +538,7 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
                       type="button"
                       size="sm"
                       className="w-full bg-accent text-bg-page hover:brightness-110"
-                      onClick={() => void markInProcess(b.order_id)}
+                      onClick={() => void markBatchInProcess(b.order_id, b.id)}
                     >
                       Mark in process
                     </Button>

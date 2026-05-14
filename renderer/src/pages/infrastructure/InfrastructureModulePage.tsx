@@ -149,13 +149,27 @@ export const InfrastructureModulePage = (): JSX.Element => {
 
   useEffect(() => {
     ensureRealtimeConnected();
-    const off = subscribeRealtimeEvent("INFRASTRUCTURE_UPDATED", () => {
+    const refreshLayout = (): void => {
       if (editMode) {
         return;
       }
       void fetchLayout();
-    });
-    return off;
+    };
+    const off1 = subscribeRealtimeEvent("INFRASTRUCTURE_UPDATED", refreshLayout);
+    // Sprint 26 — the Infrastructure canvas also reflects merge state colour.
+    const off2 = subscribeRealtimeEvent("TABLES_MERGED", refreshLayout);
+    const off3 = subscribeRealtimeEvent("TABLES_UNMERGED", refreshLayout);
+    // Sprint 27 — Transfer Table also changes canvas colours (source freed,
+    // destination becomes occupied) so the layout must refresh here too.
+    const off4 = subscribeRealtimeEvent("TABLE_TRANSFERRED", refreshLayout);
+    const off5 = subscribeRealtimeEvent("TABLE_TRANSFER_MERGED", refreshLayout);
+    return () => {
+      off1();
+      off2();
+      off3();
+      off4();
+      off5();
+    };
   }, [fetchLayout, editMode]);
 
   const activeFloor = useMemo((): LayoutFloor | null => {
@@ -775,12 +789,22 @@ export const InfrastructureModulePage = (): JSX.Element => {
             key={f.id}
             type="button"
             className={cn(
-              "shrink-0 rounded-t-md px-4 py-2 text-sm font-medium transition-colors",
+              "flex shrink-0 items-baseline gap-1 rounded-t-md px-4 py-2 text-sm font-medium transition-colors",
               f.id === activeFloorId ? "bg-fg-red text-fg-white" : "text-fg-muted hover:bg-bg-modal/50"
             )}
             onClick={() => setActiveFloorId(f.id)}
           >
-            {f.name}
+            <span>{f.name}</span>
+            {f.is_default ? (
+              <span
+                className={cn(
+                  "text-[10px] font-normal uppercase tracking-wide",
+                  f.id === activeFloorId ? "text-fg-white/80" : "text-fg-muted"
+                )}
+              >
+                Default
+              </span>
+            ) : null}
           </button>
         ))}
         {canEditLayout && editMode ? (

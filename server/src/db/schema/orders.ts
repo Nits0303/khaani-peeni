@@ -132,6 +132,20 @@ export const kotBatches = sqliteTable("kot_batches", {
   retryCount: integer("retry_count").notNull().default(0),
   kotEventId: text("kot_event_id"),
   isCancellation: integer("is_cancellation").notNull().default(0),
+  /**
+   * Sprint 27 follow-up — per-batch "in process" timestamp. NULL = queued
+   * (kitchen hasn't started this batch yet); ISO timestamp = the moment the
+   * kitchen tapped "Mark in process" on this specific batch. This is decoupled
+   * from `orders.status` so that a second KOT sent to an already-IN_PROCESS
+   * order shows up as a fresh queued batch, not auto-marked in process.
+   */
+  kitchenStartedAt: text("kitchen_started_at"),
+  /**
+   * Sprint 28 — destination kitchen for this batch. Set at creation time, immutable
+   * afterwards (reprint and retry both target the same kitchen). NULL on rows that
+   * predate Sprint 28; the migration backfills these to the branch's Main Kitchen.
+   */
+  kitchenId: integer("kitchen_id"),
 });
 
 export const kotBatchItems = sqliteTable("kot_batch_items", {

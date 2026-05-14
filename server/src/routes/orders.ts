@@ -5,6 +5,7 @@ import { getDb } from "../db";
 import {
   customFields,
   customers,
+  kitchens,
   kotBatchItems,
   kotBatches,
   orderItemModifiers,
@@ -575,6 +576,19 @@ router.get("/", (req, res) => {
   /** Sprint 18 — kitchen reconnect: QUEUED returns QUEUED+FAILED batches, then marks them DELIVERED. */
   const kotStatusQ =
     typeof req.query.kot_status === "string" ? req.query.kot_status.trim().toUpperCase() : "";
+  /**
+   * Sprint 28 — optional `kitchen_id` filter so the kitchen display only sees
+   * batches routed to its station. `null` / missing means "all kitchens", which
+   * matches the legacy behaviour and is also what Admin/Manager use for the
+   * "All Kitchens" view.
+   */
+  const kitchenIdRaw = req.query.kitchen_id;
+  const kitchenIdFilter =
+    typeof kitchenIdRaw === "string" && kitchenIdRaw !== ""
+      ? Number.parseInt(kitchenIdRaw, 10)
+      : typeof kitchenIdRaw === "number"
+        ? kitchenIdRaw
+        : null;
 
   const db = getDb();
 
@@ -640,6 +654,9 @@ router.get("/", (req, res) => {
   if (kotStatusQ === "QUEUED") {
     kotWhereParts.push(inArray(kotBatches.deliveryStatus, ["QUEUED", "FAILED"]));
   }
+  if (kitchenIdFilter !== null && Number.isInteger(kitchenIdFilter)) {
+    kotWhereParts.push(eq(kotBatches.kitchenId, kitchenIdFilter));
+  }
   const kotWhere = and(...kotWhereParts);
 
   const kotRows = db
@@ -647,10 +664,12 @@ router.get("/", (req, res) => {
       batch: kotBatches,
       order: orders,
       tableName: restaurantTables.name,
+      kitchenName: kitchens.name,
     })
     .from(kotBatches)
     .innerJoin(orders, eq(kotBatches.orderId, orders.id))
     .leftJoin(restaurantTables, eq(orders.tableId, restaurantTables.id))
+    .leftJoin(kitchens, eq(kotBatches.kitchenId, kitchens.id))
     .where(kotWhere)
     .orderBy(asc(kotBatches.sentAt), asc(kotBatches.id))
     .all();
@@ -667,6 +686,7 @@ router.get("/", (req, res) => {
       food_ready_notified_at: string | null;
       modifiers: { name: string; quantity: number }[];
     }[];
+    kitchenName: string | null;
   };
 
   const built: BuiltKot[] = kotRows.map((r) => {
@@ -700,7 +720,7 @@ router.get("/", (req, res) => {
       });
     }
 
-    return { row: r, items: itemsPayload };
+    return { row: r, items: itemsPayload, kitchenName: r.kitchenName ?? null };
   });
 
   const visibleBuilt = built.filter(({ items }) => kotBatchHasActionableKitchenLines(items));
@@ -733,11 +753,19 @@ router.get("/", (req, res) => {
       sent_by: r.batch.sentBy,
       order_type: r.order.orderType,
       order_status: r.order.status,
+      /**
+       * Sprint 27 follow-up — per-batch "in process" flag. Independent of the
+       * order's overall status so sibling batches under the same order stay
+       * queued until the kitchen explicitly starts each one.
+       */
+      kitchen_started_at: r.batch.kitchenStartedAt ?? null,
       table_id: r.order.tableId,
       table_name: r.tableName,
       customer_name: r.order.customerName,
       customer_phone: r.order.customerPhone,
       token_number: r.order.tokenNumber,
+      kitchen_id: r.batch.kitchenId ?? null,
+      kitchen_name: b.kitchenName,
       items: b.items,
     };
   });

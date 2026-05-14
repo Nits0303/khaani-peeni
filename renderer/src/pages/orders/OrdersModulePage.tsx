@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { LayoutGrid, ShoppingBag, Truck } from "lucide-react";
+import { ArrowRightLeft, GitMerge, LayoutGrid, ShoppingBag, Truck, X } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { ApiError, apiGet, apiPost, apiPut } from "@renderer/lib/api";
+import { ensureDeviceId, getDeviceIdSync } from "@renderer/lib/device-id";
 import type { CustomFieldDef } from "@renderer/lib/custom-fields";
 import { normalizeCustomFieldValues } from "@renderer/lib/custom-fields";
 import { formatMoney } from "@renderer/lib/format-money";
@@ -132,6 +133,61 @@ export const OrdersModulePage = (): JSX.Element => {
     replaceOrderId?: number;
   } | null>(null);
 
+  /* ----- Sprint 26 — Merge Tables state ----- */
+  type MergeGroup = {
+    merge_id: number;
+    order_id: number;
+    anchor_table_id: number;
+    table_ids: number[];
+    table_names: string[];
+    floor_id: number | null;
+    created_at: string;
+  };
+  const canMergeTables = permissions.includes("CAN_MERGE_TABLES");
+  const [mergeGroups, setMergeGroups] = useState<MergeGroup[]>([]);
+  const [mergeMode, setMergeMode] = useState(false);
+  const [mergeSelectedIds, setMergeSelectedIds] = useState<Set<number>>(() => new Set());
+  /** Active-group target when entering the "extend an existing group" flow. */
+  const [mergeExtendTarget, setMergeExtendTarget] = useState<MergeGroup | null>(null);
+  /** Shown on entry to merge mode if any active groups already exist on the current floor. */
+  const [mergeChooserOpen, setMergeChooserOpen] = useState(false);
+  const [mergeSubmitting, setMergeSubmitting] = useState(false);
+  /** Order panel's "Unmerge" menu drives this — null means closed. */
+  const [unmergeTargetGroupId, setUnmergeTargetGroupId] = useState<number | null>(null);
+  const [unmergeSubmitting, setUnmergeSubmitting] = useState(false);
+  /** Dissolve confirmation — Part 9 of the spec. */
+  const [dissolveConfirmId, setDissolveConfirmId] = useState<number | null>(null);
+  const [dissolveSubmitting, setDissolveSubmitting] = useState(false);
+  /** Sprint 26 follow-up — customer capture for a brand-new merge. The user
+   *  fills the same form that the individual dine-in flow uses and the new
+   *  shared order is created with their details. */
+  const [mergeCapture, setMergeCapture] = useState<{
+    tableIds: number[];
+    tableNames: string[];
+  } | null>(null);
+
+  /* ----- Sprint 27 — Transfer Table state ----- */
+  /** True while the staff is mid-transfer. Mutually exclusive with mergeMode. */
+  const [transferMode, setTransferMode] = useState(false);
+  /** Step 1 selection. null = waiting for source pick; numeric = step 2 (destination). */
+  const [transferSourceId, setTransferSourceId] = useState<number | null>(null);
+  const [transferSourceName, setTransferSourceName] = useState<string | null>(null);
+  /** Step 2 confirmation panel — set when destination is empty. */
+  const [transferConfirm, setTransferConfirm] = useState<{
+    destinationId: number;
+    destinationName: string;
+  } | null>(null);
+  /** Step 2 occupied warning modal — set when the API replies with a 409 conflict. */
+  const [transferOccupiedConflict, setTransferOccupiedConflict] = useState<{
+    source_table_id: number;
+    source_table_name: string;
+    source_order_id: number;
+    destination_table_id: number;
+    destination_table_name: string;
+    destination_order_id: number;
+  } | null>(null);
+  const [transferSubmitting, setTransferSubmitting] = useState(false);
+
   const showTablesTab = hasDineIn;
   const canBookBanquet = (user?.roleName ?? "").toLowerCase() === "admin" || (user?.roleName ?? "").toLowerCase() === "manager";
 
@@ -172,6 +228,19 @@ export const OrdersModulePage = (): JSX.Element => {
         }
         return data.floors[0]?.id ?? null;
       });
+    } catch {
+      /* non-fatal */
+    }
+  }, [token, showTablesTab]);
+
+  /** Sprint 26 — live list of active merge groups for the current branch. */
+  const fetchMergeGroups = useCallback(async (): Promise<void> => {
+    if (!token || !showTablesTab) {
+      return;
+    }
+    try {
+      const data = await apiGet<{ groups: MergeGroup[] }>("/api/tables/merge-groups", token);
+      setMergeGroups(data.groups ?? []);
     } catch {
       /* non-fatal */
     }
@@ -289,7 +358,8 @@ export const OrdersModulePage = (): JSX.Element => {
     void fetchOrders();
     void fetchTables();
     void fetchLayout();
-  }, [fetchOrders, fetchTables, fetchLayout]);
+    void fetchMergeGroups();
+  }, [fetchOrders, fetchTables, fetchLayout, fetchMergeGroups]);
 
   useEffect(() => {
     return () => {
@@ -307,6 +377,7 @@ export const OrdersModulePage = (): JSX.Element => {
       void fetchOrders();
       void fetchTables();
       void fetchLayout();
+      void fetchMergeGroups();
     };
     const off1 = subscribeRealtimeEvent("ORDER_CREATED", refresh);
     const off2 = subscribeRealtimeEvent("ORDER_STATUS_CHANGED", refresh);
@@ -319,7 +390,11 @@ export const OrdersModulePage = (): JSX.Element => {
     });
     const off8 = subscribeRealtimeEvent("BANQUET_UPDATED", refresh);
     const off9 = subscribeRealtimeEvent("TABLES_MERGED", refresh);
-    const off10 = subscribeRealtimeEvent("TABLES_DETACHED", refresh);
+    const off10 = subscribeRealtimeEvent("TABLES_UNMERGED", refresh);
+    // Sprint 27 — Transfer Table events. Both flows refresh everything because
+    // the canvas, orders list, merge groups, and tables list can all change.
+    const off11 = subscribeRealtimeEvent("TABLE_TRANSFERRED", refresh);
+    const off12 = subscribeRealtimeEvent("TABLE_TRANSFER_MERGED", refresh);
     return () => {
       off1();
       off2();
@@ -331,8 +406,10 @@ export const OrdersModulePage = (): JSX.Element => {
       off8();
       off9();
       off10();
+      off11();
+      off12();
     };
-  }, [fetchOrders, fetchTables, fetchLayout]);
+  }, [fetchOrders, fetchTables, fetchLayout, fetchMergeGroups]);
 
   const ordersByTable = useMemo(() => {
     const m = new Map<number, OrderRow[]>();
@@ -414,12 +491,403 @@ export const OrdersModulePage = (): JSX.Element => {
     return m;
   }, [reservedTableMap, lockedReservedTableIds]);
 
+  /* ----- Sprint 26 — merge-derived state ----- */
+
+  /** Map of every table_id that already lives in an active merge group → that group. */
+  const mergeGroupByTableId = useMemo(() => {
+    const m = new Map<number, MergeGroup>();
+    for (const g of mergeGroups) {
+      for (const id of g.table_ids) {
+        m.set(id, g);
+      }
+    }
+    return m;
+  }, [mergeGroups]);
+
+  /** Active groups whose member tables are on the current floor (Part 7 of the spec). */
+  const activeFloorMergeGroups = useMemo(() => {
+    if (!activeFloorId) {
+      return [] as MergeGroup[];
+    }
+    return mergeGroups.filter((g) => g.floor_id === activeFloorId);
+  }, [mergeGroups, activeFloorId]);
+
+  /**
+   * Tables on the active floor that the staff can pick in Merge Mode. Tables with
+   * active orders are intentionally allowed (the server no longer blocks them);
+   * we only exclude inactive/locked tables, tables held by an upcoming reservation,
+   * and tables that already belong to another active merge group.
+   */
+  const mergeSelectableIds = useMemo(() => {
+    const set = new Set<number>();
+    if (!activeFloor) {
+      return set;
+    }
+    for (const s of activeFloor.sections) {
+      for (const t of s.tables) {
+        if (!t.is_active) continue;
+        if (t.canvas_status === "locked") continue;
+        if (reservedTableMap.has(t.id)) continue;
+        if (mergeGroupByTableId.has(t.id)) continue;
+        set.add(t.id);
+      }
+    }
+    return set;
+  }, [activeFloor, reservedTableMap, mergeGroupByTableId]);
+
+  /**
+   * Sprint 27 — selectable sets for Transfer Mode. Step 1 (pre-source) only allows
+   * occupied tables that are NOT in an active merge group. Step 2 (post-source) allows
+   * any other table on the floor that is NOT in an active merge group (the destination
+   * can be either empty for a simple transfer or occupied for the order-merge flow).
+   */
+  const transferSelectableIds = useMemo(() => {
+    const set = new Set<number>();
+    if (!activeFloor) return set;
+    if (transferSourceId === null) {
+      // Step 1 — only tables with an active order that aren't merged.
+      for (const s of activeFloor.sections) {
+        for (const t of s.tables) {
+          if (!t.is_active) continue;
+          if (mergeGroupByTableId.has(t.id)) continue;
+          const list = (ordersByTable.get(t.id) ?? []).filter((o) => ACTIVE.has(o.status));
+          if (list.length === 0) continue;
+          set.add(t.id);
+        }
+      }
+      return set;
+    }
+    // Step 2 — every active table on the floor except the source and except
+    // tables that already live in another merge group.
+    for (const s of activeFloor.sections) {
+      for (const t of s.tables) {
+        if (!t.is_active) continue;
+        if (t.id === transferSourceId) continue;
+        if (mergeGroupByTableId.has(t.id)) continue;
+        set.add(t.id);
+      }
+    }
+    return set;
+  }, [activeFloor, transferSourceId, ordersByTable, mergeGroupByTableId]);
+
+  const exitMergeMode = useCallback((): void => {
+    setMergeMode(false);
+    setMergeChooserOpen(false);
+    setMergeExtendTarget(null);
+    setMergeSelectedIds(new Set());
+    setMergeSubmitting(false);
+  }, []);
+
+  const exitTransferMode = useCallback((): void => {
+    setTransferMode(false);
+    setTransferSourceId(null);
+    setTransferSourceName(null);
+    setTransferConfirm(null);
+    setTransferOccupiedConflict(null);
+    setTransferSubmitting(false);
+  }, []);
+
+  const enterMergeMode = useCallback((): void => {
+    // Sprint 27 — Merge and Transfer modes are mutually exclusive.
+    setTransferMode(false);
+    setTransferSourceId(null);
+    setTransferSourceName(null);
+    setTransferConfirm(null);
+    setTransferOccupiedConflict(null);
+    setMergeSelectedIds(new Set());
+    setMergeExtendTarget(null);
+    if (activeFloorMergeGroups.length > 0) {
+      setMergeMode(false);
+      setMergeChooserOpen(true);
+    } else {
+      setMergeChooserOpen(false);
+      setMergeMode(true);
+    }
+  }, [activeFloorMergeGroups.length]);
+
+  const enterTransferMode = useCallback((): void => {
+    // Mutually exclusive with Merge Mode.
+    setMergeMode(false);
+    setMergeChooserOpen(false);
+    setMergeExtendTarget(null);
+    setMergeSelectedIds(new Set());
+    setTransferConfirm(null);
+    setTransferOccupiedConflict(null);
+    setTransferSourceId(null);
+    setTransferSourceName(null);
+    setTransferMode(true);
+  }, []);
+
+  const beginNewMergeFlow = useCallback((): void => {
+    setMergeExtendTarget(null);
+    setMergeSelectedIds(new Set());
+    setMergeChooserOpen(false);
+    setMergeMode(true);
+  }, []);
+
+  const beginExtendFlow = useCallback((group: MergeGroup): void => {
+    setMergeExtendTarget(group);
+    setMergeSelectedIds(new Set());
+    setMergeChooserOpen(false);
+    setMergeMode(true);
+  }, []);
+
+  const toggleMergeSelection = useCallback(
+    (tableId: number, tableName: string): void => {
+      if (!mergeSelectableIds.has(tableId)) {
+        // Locked, reservation-held, or already-merged tables cannot be selected.
+        // (Tables with active orders are now allowed to merge.)
+        showError("This table cannot be selected.");
+        return;
+      }
+      setMergeSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(tableId)) {
+          next.delete(tableId);
+          return next;
+        }
+        if (mergeExtendTarget) {
+          // Extend flow adds a single table at a time.
+          next.clear();
+        }
+        next.add(tableId);
+        return next;
+      });
+    },
+    [mergeSelectableIds, mergeExtendTarget, showError]
+  );
+
+  const confirmMerge = useCallback(async (): Promise<void> => {
+    if (!token || mergeSubmitting) return;
+    const ids = Array.from(mergeSelectedIds);
+    if (mergeExtendTarget) {
+      if (ids.length !== 1) return;
+      setMergeSubmitting(true);
+      try {
+        await apiPost(
+          `/api/tables/merge/${mergeExtendTarget.merge_id}/extend`,
+          { table_id: ids[0] },
+          token
+        );
+        showSuccess("Table added to merge group.");
+        exitMergeMode();
+        void fetchLayout();
+        void fetchMergeGroups();
+        void fetchOrders();
+      } catch (e) {
+        const msg = e instanceof ApiError ? e.message : "Could not extend merge group.";
+        showError(msg);
+        setMergeSubmitting(false);
+      }
+      return;
+    }
+    if (ids.length < 2) return;
+    // New-merge flow: collect customer details first (same modal as the
+    // individual dine-in capture). The actual POST runs from the modal's
+    // submit handler so any validation error keeps the user inside the form.
+    const tableNames: string[] = ids.map((tid) => {
+      for (const s of activeFloor?.sections ?? []) {
+        const t = s.tables.find((x) => x.id === tid);
+        if (t) return t.name;
+      }
+      return `Table ${tid}`;
+    });
+    setMergeCapture({ tableIds: ids, tableNames });
+  }, [
+    token,
+    mergeSubmitting,
+    mergeSelectedIds,
+    mergeExtendTarget,
+    showSuccess,
+    showError,
+    exitMergeMode,
+    fetchLayout,
+    fetchMergeGroups,
+    fetchOrders,
+    activeFloor,
+  ]);
+
+  /* ----- Sprint 27 — Transfer step handlers ----- */
+
+  /** Step 1 of Transfer Mode — accept the source pick. */
+  const acceptTransferSource = useCallback(
+    (tableId: number, tableName: string): void => {
+      if (mergeGroupByTableId.has(tableId)) {
+        showError("Merged tables cannot be transferred individually.");
+        return;
+      }
+      const list = (ordersByTable.get(tableId) ?? []).filter((o) => ACTIVE.has(o.status));
+      if (list.length === 0) {
+        // The spec restricts step 1 to occupied tables; available/reserved/banquet are silently ignored.
+        return;
+      }
+      setTransferSourceId(tableId);
+      setTransferSourceName(tableName);
+    },
+    [mergeGroupByTableId, ordersByTable, showError]
+  );
+
+  /**
+   * Step 2 of Transfer Mode — request the transfer. Server replies with either a
+   * normal success envelope (Flow 1 — simple transfer) or HTTP 409 + a conflict
+   * body (Flow 2 — destination already has an order; staff must confirm).
+   */
+  const requestTransfer = useCallback(
+    async (destinationTableId: number, destinationTableName: string): Promise<void> => {
+      if (!token || transferSourceId === null || transferSubmitting) return;
+      setTransferSubmitting(true);
+      try {
+        await ensureDeviceId();
+        const res = await fetch("/api/tables/transfer", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Device-ID": getDeviceIdSync(),
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            source_table_id: transferSourceId,
+            destination_table_id: destinationTableId,
+          }),
+        });
+        const text = await res.text();
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = text.trim() ? (JSON.parse(text) as Record<string, unknown>) : {};
+        } catch {
+          parsed = {};
+        }
+
+        // 409 — destination is occupied; open the merge-warning modal. Server made
+        // no DB changes, so we just surface the data without optimistic UI mutations.
+        if (res.status === 409 && parsed.conflict === true) {
+          setTransferConfirm(null);
+          setTransferOccupiedConflict({
+            source_table_id: Number(parsed.source_table_id),
+            source_table_name: String(parsed.source_table_name ?? transferSourceName ?? "Source"),
+            source_order_id: Number(parsed.source_order_id),
+            destination_table_id: Number(parsed.destination_table_id ?? destinationTableId),
+            destination_table_name: String(parsed.destination_table_name ?? destinationTableName),
+            destination_order_id: Number(parsed.destination_order_id),
+          });
+          return;
+        }
+
+        if (res.ok && parsed.success === true) {
+          // Flow 1 — simple transfer succeeded.
+          showSuccess(`Order transferred to ${destinationTableName} successfully.`);
+          exitTransferMode();
+          void fetchOrders();
+          void fetchTables();
+          void fetchLayout();
+          void fetchMergeGroups();
+          return;
+        }
+
+        // Any other shape — toast + keep transfer mode active so the user can retry.
+        const errObj = (parsed.error ?? {}) as { code?: string; message?: string };
+        showError(errObj.message ?? "Could not transfer the table.");
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "Could not transfer the table.";
+        showError(msg);
+      } finally {
+        setTransferSubmitting(false);
+      }
+    },
+    [
+      token,
+      transferSourceId,
+      transferSubmitting,
+      transferSourceName,
+      showSuccess,
+      showError,
+      exitTransferMode,
+      fetchOrders,
+      fetchTables,
+      fetchLayout,
+      fetchMergeGroups,
+    ]
+  );
+
+  /** "Yes, Merge Orders" — Flow 2 confirmation in the occupied warning modal. */
+  const confirmTransferMerge = useCallback(async (): Promise<void> => {
+    if (!token || !transferOccupiedConflict || transferSubmitting) return;
+    const conflict = transferOccupiedConflict;
+    setTransferSubmitting(true);
+    try {
+      await apiPost(
+        "/api/tables/transfer-merge",
+        {
+          source_table_id: conflict.source_table_id,
+          destination_table_id: conflict.destination_table_id,
+        },
+        token
+      );
+      showSuccess(
+        `Orders merged successfully. ${conflict.source_table_name} and ${conflict.destination_table_name} are now a merged group.`
+      );
+      exitTransferMode();
+      void fetchOrders();
+      void fetchTables();
+      void fetchLayout();
+      void fetchMergeGroups();
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : "Could not merge orders during transfer.";
+      showError(msg);
+      setTransferSubmitting(false);
+    }
+  }, [
+    token,
+    transferOccupiedConflict,
+    transferSubmitting,
+    showSuccess,
+    showError,
+    exitTransferMode,
+    fetchOrders,
+    fetchTables,
+    fetchLayout,
+    fetchMergeGroups,
+  ]);
+
+  const unmergeTargetGroup = useMemo(
+    () => (unmergeTargetGroupId == null ? null : mergeGroups.find((g) => g.merge_id === unmergeTargetGroupId) ?? null),
+    [unmergeTargetGroupId, mergeGroups]
+  );
+
+  const handleUnmerge = useCallback(
+    async (mergeId: number, tableId: number | null): Promise<void> => {
+      if (!token || unmergeSubmitting) return;
+      setUnmergeSubmitting(true);
+      try {
+        const body: { merge_id: number; table_id?: number } = { merge_id: mergeId };
+        if (tableId != null) {
+          body.table_id = tableId;
+        }
+        await apiPost("/api/tables/unmerge", body, token);
+        showSuccess(tableId == null ? "Merge group dissolved." : "Table removed from merge group.");
+      } catch (e) {
+        const msg = e instanceof ApiError ? e.message : "Could not update merge group.";
+        showError(msg);
+      } finally {
+        setUnmergeTargetGroupId(null);
+        setDissolveConfirmId(null);
+        exitMergeMode();
+        void fetchLayout();
+        void fetchMergeGroups();
+        void fetchOrders();
+        setUnmergeSubmitting(false);
+      }
+    },
+    [token, unmergeSubmitting, showSuccess, showError, exitMergeMode, fetchLayout, fetchMergeGroups, fetchOrders]
+  );
+
   const openPosFromOrder = useCallback(
     (o: OrderRow): void => {
       setOrdersDetail(null);
       setPosContext({
         orderId: o.id,
         orderType: o.order_type,
+        tableId: o.table_id,
         tableName: o.table_name,
         customerName: o.customer_name,
         tokenNumber: o.token_number,
@@ -437,6 +905,78 @@ export const OrdersModulePage = (): JSX.Element => {
 
   const tryOpenTableOrder = useCallback(
     (tableId: number, tableName: string): void => {
+      // Sprint 26 — when Merge Mode is active, every click on the canvas toggles
+      // selection instead of opening an order.
+      if (mergeMode) {
+        toggleMergeSelection(tableId, tableName);
+        return;
+      }
+      // Sprint 27 — Transfer Mode hijacks every click on the canvas.
+      if (transferMode) {
+        if (mergeGroupByTableId.has(tableId)) {
+          // Merged tables are blocked in both step 1 and step 2.
+          showError(
+            transferSourceId === null
+              ? "Merged tables cannot be transferred individually."
+              : "This table is part of a merge group and cannot be a transfer destination."
+          );
+          return;
+        }
+        if (transferSourceId === null) {
+          // Step 1 — pick a source. Available/reserved tables are silently ignored
+          // because they have no active order to transfer.
+          acceptTransferSource(tableId, tableName);
+          return;
+        }
+        if (tableId === transferSourceId) {
+          // Tapping the source again is a no-op (the spec says ignore the tap).
+          return;
+        }
+        // Step 2 — destination chosen. Decide between confirm panel (empty) and
+        // letting the API answer 409 (occupied → warning modal).
+        const list = (ordersByTable.get(tableId) ?? []).filter((o) => ACTIVE.has(o.status));
+        if (list.length === 0) {
+          // Empty destination — open the bottom Confirm Transfer slide-up panel.
+          setTransferOccupiedConflict(null);
+          setTransferConfirm({ destinationId: tableId, destinationName: tableName });
+        } else {
+          // Occupied destination — POST anyway; the server replies with a 409
+          // conflict body that drives the warning modal. This keeps the rule check
+          // canonical on the server.
+          void requestTransfer(tableId, tableName);
+        }
+        return;
+      }
+      // Sprint 26 — clicking any member of an active merge group jumps straight
+      // to that group's shared order, regardless of which physical table id is clicked.
+      const mergedGroup = mergeGroupByTableId.get(tableId);
+      if (mergedGroup) {
+        const sharedOrder = orders.find((o) => o.id === mergedGroup.order_id);
+        const compositeName = mergedGroup.table_names.join(" + ");
+        if (sharedOrder && hasPersistedLines(sharedOrder)) {
+          openOrderDetail({ ...sharedOrder, table_name: compositeName });
+          return;
+        }
+        // No items yet — open the POS menu view directly so staff can start
+        // adding items, just like a fresh single-table dine-in flow.
+        openPosFromOrder({
+          id: mergedGroup.order_id,
+          order_type: "DINE_IN",
+          status: sharedOrder?.status ?? "PENDING",
+          table_id: mergedGroup.anchor_table_id,
+          table_name: compositeName,
+          customer_id: sharedOrder?.customer_id ?? null,
+          customer_name: sharedOrder?.customer_name ?? null,
+          customer_phone: sharedOrder?.customer_phone ?? null,
+          delivery_person: null,
+          token_number: null,
+          created_at: sharedOrder?.created_at ?? new Date().toISOString(),
+          total_paise: 0,
+          line_count: 0,
+          payment_status: null,
+        });
+        return;
+      }
       const list = (ordersByTable.get(tableId) ?? []).filter((o) => ACTIVE.has(o.status));
       if (list.length === 0) {
         if (lockedReservedTableIds.has(tableId)) {
@@ -487,6 +1027,14 @@ export const OrdersModulePage = (): JSX.Element => {
       showError,
       showSuccess,
       setCaptureDineIn,
+      mergeMode,
+      toggleMergeSelection,
+      mergeGroupByTableId,
+      setOrdersDetail,
+      transferMode,
+      transferSourceId,
+      acceptTransferSource,
+      requestTransfer,
     ]
   );
 
@@ -513,6 +1061,7 @@ export const OrdersModulePage = (): JSX.Element => {
     return (
       <PosOrderMenuView
         canSendKot={canSendKot}
+        canCancel={canCancelOrder}
         onKotSuccess={() => {
           void fetchOrders();
           void fetchTables();
@@ -520,6 +1069,7 @@ export const OrdersModulePage = (): JSX.Element => {
         onBack={() => {
           void fetchOrders();
           void fetchTables();
+          void fetchMergeGroups();
         }}
       />
     );
@@ -553,39 +1103,194 @@ export const OrdersModulePage = (): JSX.Element => {
             </button>
           ))}
         </nav>
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <OrderDetailPanel
-            orderId={ordersDetail.orderId}
-            mode={ordersDetail.kind}
-            token={token}
-            currencySymbol={currencySymbol}
-            timezone={timezone}
-            nowMs={nowMs}
-            canMarkComplete={canMarkOrderCompleted}
-            canCancel={canCancelOrder}
-            canGenerateBill={canMarkOrderCompleted}
-            onBack={() => {
-              setOrdersDetail(null);
-              void fetchOrders();
-              void fetchTables();
-            }}
-            onAddItems={
-              ordersDetail.kind === "active"
-                ? () => {
-                    const o = orders.find((x) => x.id === ordersDetail.orderId);
-                    if (o) {
-                      openPosFromOrder(o);
-                    }
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {(() => {
+            const detailMergeGroup = mergeGroups.find((g) => g.order_id === ordersDetail.orderId) ?? null;
+            const mergeLabel = detailMergeGroup ? detailMergeGroup.table_names.join(" + ") : null;
+            const anchorName = unmergeTargetGroup
+              ? unmergeTargetGroup.table_names[
+                  Math.max(0, unmergeTargetGroup.table_ids.indexOf(unmergeTargetGroup.anchor_table_id))
+                ] ??
+                unmergeTargetGroup.table_names[0] ??
+                "the first table"
+              : "the first table";
+            return (
+              <>
+                <OrderDetailPanel
+                  orderId={ordersDetail.orderId}
+                  mode={ordersDetail.kind}
+                  token={token}
+                  currencySymbol={currencySymbol}
+                  timezone={timezone}
+                  nowMs={nowMs}
+                  canMarkComplete={canMarkOrderCompleted}
+                  canCancel={canCancelOrder}
+                  canGenerateBill={canMarkOrderCompleted}
+                  onBack={() => {
+                    setOrdersDetail(null);
+                    void fetchOrders();
+                    void fetchTables();
+                  }}
+                  onAddItems={
+                    ordersDetail.kind === "active"
+                      ? () => {
+                          const o = orders.find((x) => x.id === ordersDetail.orderId);
+                          if (o) {
+                            openPosFromOrder(o);
+                          }
+                        }
+                      : undefined
                   }
-                : undefined
-            }
-            onUpdated={() => {
-              void fetchOrders();
-              void fetchTables();
-            }}
-            showSuccess={showSuccess}
-            showError={showError}
-          />
+                  onUpdated={() => {
+                    void fetchOrders();
+                    void fetchTables();
+                    void fetchMergeGroups();
+                  }}
+                  showSuccess={showSuccess}
+                  showError={showError}
+                  mergeLabel={mergeLabel}
+                  canUnmerge={Boolean(detailMergeGroup) && canMergeTables && ordersDetail.kind === "active"}
+                  onUnmerge={
+                    detailMergeGroup
+                      ? () => setUnmergeTargetGroupId(detailMergeGroup.merge_id)
+                      : undefined
+                  }
+                />
+
+                {/* Sprint 26 follow-up: scope the Unmerge / Dissolve dialogs to the
+                    order panel only so they no longer overlay the canvas. */}
+                {unmergeTargetGroup ? (
+                  <div className="absolute inset-0 z-30">
+                    <button
+                      type="button"
+                      aria-label="Close"
+                      className="absolute inset-0 cursor-default bg-bg-modal/60"
+                      disabled={unmergeSubmitting}
+                      onClick={() => {
+                        if (!unmergeSubmitting) setUnmergeTargetGroupId(null);
+                      }}
+                    />
+                    <div
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby="unmerge-title"
+                      className="absolute left-1/2 top-1/2 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl"
+                    >
+                      <h2 id="unmerge-title" className="text-lg font-semibold text-fg-white">
+                        Unmerge Tables
+                      </h2>
+                      <p className="mt-1 text-sm text-fg-muted">
+                        Currently merged: {unmergeTargetGroup.table_names.join(" + ")}
+                      </p>
+                      <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <div
+                          className="flex flex-col gap-2 rounded-lg border-2 p-4"
+                          style={{ borderColor: "#C8B8E8" }}
+                        >
+                          <span className="text-base font-semibold text-fg-white">Remove one table</span>
+                          <span className="mb-1 text-xs text-fg-muted">
+                            The selected table becomes available again. If only one table remains, the group dissolves.
+                          </span>
+                          <div className="flex flex-col gap-1 overflow-y-auto" style={{ maxHeight: 180 }}>
+                            {unmergeTargetGroup.table_ids.map((tid, i) => (
+                              <button
+                                key={tid}
+                                type="button"
+                                disabled={unmergeSubmitting}
+                                onClick={() => void handleUnmerge(unmergeTargetGroup.merge_id, tid)}
+                                className="rounded-md border border-bg-page bg-bg-page/60 px-2 py-1.5 text-left text-[12px] text-fg-white hover:bg-bg-page disabled:cursor-not-allowed disabled:opacity-60"
+                              >
+                                {unmergeTargetGroup.table_names[i] ?? `Table ${tid}`}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={unmergeSubmitting || dissolveSubmitting}
+                          onClick={() => setDissolveConfirmId(unmergeTargetGroup.merge_id)}
+                          className="flex flex-col items-start gap-2 rounded-lg border-2 p-4 text-left transition-colors hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-60"
+                          style={{ borderColor: "var(--fg-red)" }}
+                        >
+                          <X className="h-6 w-6 text-fg-red" />
+                          <span className="text-base font-semibold text-fg-red">Dissolve entire group</span>
+                          <span className="text-xs text-fg-muted">
+                            All tables in this group become available. The order continues on a single table as a normal single-table order.
+                          </span>
+                        </button>
+                      </div>
+                      <div className="mt-5 flex justify-end">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={unmergeSubmitting}
+                          onClick={() => setUnmergeTargetGroupId(null)}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+
+                {dissolveConfirmId !== null ? (
+                  <div className="absolute inset-0 z-40">
+                    <button
+                      type="button"
+                      aria-label="Close"
+                      className="absolute inset-0 cursor-default bg-bg-modal/60"
+                      disabled={dissolveSubmitting}
+                      onClick={() => {
+                        if (!dissolveSubmitting) setDissolveConfirmId(null);
+                      }}
+                    />
+                    <div
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby="dissolve-title"
+                      className="absolute left-1/2 top-1/2 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl"
+                    >
+                      <h2 id="dissolve-title" className="text-lg font-semibold text-fg-white">
+                        Unmerge Tables
+                      </h2>
+                      <p className="mt-2 text-sm text-fg-muted">
+                        This will unmerge all tables. The order will continue on {anchorName}. Are you sure?
+                      </p>
+                      <div className="mt-6 flex gap-3">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          className="flex-1"
+                          disabled={dissolveSubmitting}
+                          onClick={() => {
+                            if (!dissolveSubmitting) setDissolveConfirmId(null);
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          type="button"
+                          className="flex-1 bg-fg-red hover:brightness-110"
+                          disabled={dissolveSubmitting}
+                          onClick={async () => {
+                            if (dissolveConfirmId == null) return;
+                            setDissolveSubmitting(true);
+                            try {
+                              await handleUnmerge(dissolveConfirmId, null);
+                            } finally {
+                              setDissolveSubmitting(false);
+                            }
+                          }}
+                        >
+                          Confirm
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+              </>
+            );
+          })()}
         </div>
       </div>
     );
@@ -681,6 +1386,46 @@ export const OrdersModulePage = (): JSX.Element => {
                     <span className="text-[13px] font-medium text-fg-white">New Delivery</span>
                   </button>
                 ) : null}
+                {canMergeTables && hasDineIn ? (
+                  <button
+                    type="button"
+                    disabled={transferMode}
+                    className="flex h-12 min-w-[148px] items-center gap-2.5 rounded-lg border-[1.5px] border-dashed bg-transparent px-4 transition-colors hover:bg-[rgba(122,96,168,0.08)] disabled:cursor-not-allowed disabled:opacity-50"
+                    style={{ borderColor: "#7A60A8", color: "#7A60A8" }}
+                    onClick={() => {
+                      if (mergeMode || mergeChooserOpen) {
+                        exitMergeMode();
+                      } else {
+                        enterMergeMode();
+                      }
+                    }}
+                  >
+                    <GitMerge className="h-[18px] w-[18px]" style={{ color: "#7A60A8" }} />
+                    <span className="text-[13px] font-medium" style={{ color: "#7A60A8" }}>
+                      {mergeMode || mergeChooserOpen ? "Exit Merge Mode" : "Merge Tables"}
+                    </span>
+                  </button>
+                ) : null}
+                {canMergeTables && hasDineIn ? (
+                  <button
+                    type="button"
+                    disabled={mergeMode || mergeChooserOpen}
+                    className="flex h-12 min-w-[148px] items-center gap-2.5 rounded-lg border-[1.5px] border-dashed bg-transparent px-4 transition-colors hover:bg-[rgba(122,96,168,0.08)] disabled:cursor-not-allowed disabled:opacity-50"
+                    style={{ borderColor: "#7A60A8", color: "#7A60A8" }}
+                    onClick={() => {
+                      if (transferMode) {
+                        exitTransferMode();
+                      } else {
+                        enterTransferMode();
+                      }
+                    }}
+                  >
+                    <ArrowRightLeft className="h-[18px] w-[18px]" style={{ color: "#7A60A8" }} />
+                    <span className="text-[13px] font-medium" style={{ color: "#7A60A8" }}>
+                      {transferMode ? "Exit Transfer Mode" : "Transfer Table"}
+                    </span>
+                  </button>
+                ) : null}
               </div>
             </div>
             <div className="flex h-11 shrink-0 items-end gap-1 overflow-x-auto border-b border-bg-modal pb-px">
@@ -692,31 +1437,265 @@ export const OrdersModulePage = (): JSX.Element => {
                     "shrink-0 rounded-t-md px-4 py-2 text-sm font-medium transition-colors",
                     f.id === activeFloorId ? "bg-fg-red text-fg-white" : "text-fg-muted hover:bg-bg-modal/50"
                   )}
-                  onClick={() => setActiveFloorId(f.id)}
+                  onClick={() => {
+                    // Switching floor while in Merge Mode resets selection (cross-floor merges are not allowed).
+                    if (mergeMode) {
+                      setMergeSelectedIds(new Set());
+                    }
+                    // Sprint 27 — same rule for Transfer Mode: cross-floor transfer is blocked.
+                    if (transferMode) {
+                      exitTransferMode();
+                    }
+                    setActiveFloorId(f.id);
+                  }}
                 >
                   {f.name}
                 </button>
               ))}
             </div>
-            <FloorPlanStage
-              floor={activeFloor}
-              onTableClick={(id, name) => tryOpenTableOrder(id, name)}
-              onBanquetClick={(id) => {
-                if (!canBookBanquet) {
-                  return;
-                }
-                navigate(`/orders/banquet/${id}/book`);
-              }}
-              loadBanquetBookings={async (banquetId) => {
-                const data = await apiGet<{ bookings: { startTime: string; endTime: string }[] }>(
-                  `/api/banquets/${banquetId}/bookings`,
-                  token
-                );
-                return (data.bookings ?? []).map((b) => ({ start_time: b.startTime, end_time: b.endTime }));
-              }}
-              reservedTableMap={reservationLabelMap}
-              lockedReservedTableIds={lockedReservedTableIds}
-            />
+            {mergeMode ? (
+              <div
+                className="flex shrink-0 items-center justify-between rounded-md px-3 py-2 text-sm font-medium"
+                style={{ background: "#d24343cf", color: "#FFFFFF" }}
+              >
+                <span>
+                  {mergeExtendTarget
+                    ? `Add a table to "${mergeExtendTarget.table_names.join(" + ")}". Select 1 available table on this floor, then tap Confirm.`
+                    : `Merge Mode — Select 2 or more available tables on the same floor, then tap Confirm.`}
+                  <span className="ml-3 rounded-full border border-white/30 bg-white/20 px-2 py-0.5 text-[11px] text-white">
+                    {mergeSelectedIds.size} {mergeSelectedIds.size === 1 ? "table" : "tables"} selected
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={exitMergeMode}
+                  className="rounded-md border border-white/40 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-white hover:bg-white/10"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : null}
+            {transferMode ? (
+              <div
+                className="flex shrink-0 items-center justify-between rounded-md px-3 py-2 text-sm font-medium"
+                style={{ background: "#d24343cf", color: "#FFFFFF" }}
+              >
+                <span>
+                  {transferSourceId === null
+                    ? "Transfer Mode — Tap the table you want to transfer."
+                    : `Transfer Mode — Now tap the destination table for ${transferSourceName ?? "the selected table"}.`}
+                </span>
+                <button
+                  type="button"
+                  onClick={exitTransferMode}
+                  className="rounded-md border border-white/40 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-white hover:bg-white/10"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : null}
+            <div className="relative flex min-h-0 min-w-0 flex-1">
+              <FloorPlanStage
+                floor={activeFloor}
+                onTableClick={(id, name) => tryOpenTableOrder(id, name)}
+                onBanquetClick={(id) => {
+                  if (mergeMode) return; // banquets are never selectable for merging
+                  if (transferMode) return; // banquets are never selectable for transferring
+                  if (!canBookBanquet) {
+                    return;
+                  }
+                  navigate(`/orders/banquet/${id}/book`);
+                }}
+                loadBanquetBookings={async (banquetId) => {
+                  const data = await apiGet<{ bookings: { startTime: string; endTime: string }[] }>(
+                    `/api/banquets/${banquetId}/bookings`,
+                    token
+                  );
+                  return (data.bookings ?? []).map((b) => ({ start_time: b.startTime, end_time: b.endTime }));
+                }}
+                reservedTableMap={reservationLabelMap}
+                lockedReservedTableIds={lockedReservedTableIds}
+                mergeMode={mergeMode}
+                mergeSelectableIds={mergeSelectableIds}
+                mergeSelectedIds={mergeSelectedIds}
+                transferMode={transferMode}
+                transferSourceId={transferSourceId}
+                transferSelectableIds={transferSelectableIds}
+              />
+              {activeFloorMergeGroups.length > 0 ? (
+                <div
+                  className="pointer-events-auto absolute right-4 top-4 z-10 flex max-w-[220px] min-w-[160px] flex-col gap-1 rounded-lg p-3 shadow-lg"
+                  style={{
+                    background: "var(--bg-card)",
+                    border: "1px solid rgba(200, 184, 232, 0.4)",
+                  }}
+                >
+                  <span className="text-[11px] uppercase tracking-wide text-fg-muted">Merged Groups</span>
+                  <ul className="flex flex-col gap-1">
+                    {activeFloorMergeGroups.map((g, i) => (
+                      <li key={g.merge_id}>
+                        <button
+                          type="button"
+                          className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left text-[12px] text-fg-white hover:bg-white/5"
+                          onClick={() => {
+                            if (mergeMode) return;
+                            setOrdersDetail({ kind: "active", orderId: g.order_id });
+                          }}
+                        >
+                          <span
+                            aria-hidden
+                            className="mt-1.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{ background: "#C8B8E8" }}
+                          />
+                          <span className="flex-1 leading-tight">
+                            <span className="mr-1.5 text-fg-muted">{i + 1}.</span>
+                            {g.table_names.join(", ")}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {transferMode && transferConfirm ? (
+                <div
+                  className="pointer-events-auto absolute inset-x-4 bottom-4 z-10 flex items-center justify-between gap-3 rounded-lg border border-white/10 px-4 py-3 shadow-2xl"
+                  style={{ background: "var(--bg-card)" }}
+                >
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-[14px] font-bold text-fg-white">Confirm Transfer</span>
+                    <span className="truncate text-[12px] text-fg-muted">
+                      Move the order from {transferSourceName ?? "the source table"} to {transferConfirm.destinationName}? {transferSourceName ?? "The source table"} will be freed and {transferConfirm.destinationName} will become occupied.
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={transferSubmitting}
+                      onClick={() => setTransferConfirm(null)}
+                      className="rounded-md border border-bg-modal px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-fg-muted hover:bg-bg-modal/60 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={transferSubmitting}
+                      onClick={() =>
+                        void requestTransfer(transferConfirm.destinationId, transferConfirm.destinationName)
+                      }
+                      className="rounded-md px-4 py-1.5 text-xs font-semibold uppercase tracking-wide text-fg-white hover:brightness-110 disabled:opacity-60"
+                      style={{ background: "#E87C6C" }}
+                    >
+                      {transferSubmitting ? "Working…" : "Confirm Transfer"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {transferMode && transferOccupiedConflict ? (
+                <div className="absolute inset-0 z-30">
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    className="absolute inset-0 cursor-default bg-bg-modal/60"
+                    disabled={transferSubmitting}
+                    onClick={() => {
+                      if (!transferSubmitting) setTransferOccupiedConflict(null);
+                    }}
+                  />
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="transfer-occupied-title"
+                    className="absolute left-1/2 top-1/2 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl"
+                  >
+                    <h2
+                      id="transfer-occupied-title"
+                      className="text-[14px] font-bold text-fg-white"
+                    >
+                      Table Already Occupied
+                    </h2>
+                    <p className="mt-2 text-sm text-fg-muted">
+                      {transferOccupiedConflict.destination_table_name} already has an active order. Do you want to merge {transferOccupiedConflict.source_table_name}'s order with {transferOccupiedConflict.destination_table_name}'s order into a single bill? All items from both tables will be combined. This cannot be undone.
+                    </p>
+                    <div className="mt-6 flex flex-col gap-2">
+                      <button
+                        type="button"
+                        disabled={transferSubmitting}
+                        onClick={() => void confirmTransferMerge()}
+                        className="w-full rounded-md px-4 py-2 text-sm font-semibold text-fg-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
+                        style={{ background: "#E87C6C" }}
+                      >
+                        {transferSubmitting ? "Merging…" : "Yes, Merge Orders"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={transferSubmitting}
+                        onClick={() => setTransferOccupiedConflict(null)}
+                        className="w-full rounded-md border border-bg-modal px-4 py-2 text-sm font-semibold text-fg-white hover:bg-bg-page/40 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        Choose a Different Table
+                      </button>
+                      <button
+                        type="button"
+                        disabled={transferSubmitting}
+                        onClick={() => {
+                          if (!transferSubmitting) exitTransferMode();
+                        }}
+                        className="w-full px-4 py-1 text-xs font-medium text-fg-muted hover:text-fg-white disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        Cancel Transfer
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+              {mergeMode && mergeSelectedIds.size >= (mergeExtendTarget ? 1 : 2) ? (
+                <div
+                  className="pointer-events-auto absolute inset-x-4 bottom-4 z-10 flex items-center justify-between gap-3 rounded-lg border border-white/10 px-4 py-3 shadow-2xl"
+                  style={{ background: "var(--bg-card)" }}
+                >
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-[14px] font-bold text-fg-white">
+                      {mergeExtendTarget ? "Confirm Add Table" : "Confirm Merge"}
+                    </span>
+                    <span className="truncate text-[12px] text-fg-muted">
+                      {(() => {
+                        const names = Array.from(mergeSelectedIds)
+                          .map((id) => {
+                            for (const s of activeFloor?.sections ?? []) {
+                              const t = s.tables.find((x) => x.id === id);
+                              if (t) return t.name;
+                            }
+                            return null;
+                          })
+                          .filter((x): x is string => Boolean(x));
+                        if (mergeExtendTarget) {
+                          return `${names[0] ?? "Table"} will be added to "${mergeExtendTarget.table_names.join(" + ")}".`;
+                        }
+                        return `Tables ${names.join(", ")} will be merged into a single order. A new order will be created for this group.`;
+                      })()}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={exitMergeMode}
+                      className="rounded-md border border-bg-modal px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-fg-muted hover:bg-bg-modal/60"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={mergeSubmitting}
+                      onClick={() => void confirmMerge()}
+                      className="rounded-md bg-accent px-4 py-1.5 text-xs font-semibold uppercase tracking-wide text-fg-white hover:brightness-110 disabled:opacity-60"
+                    >
+                      {mergeSubmitting ? "Working…" : mergeExtendTarget ? "Add to Group" : "Confirm Merge"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
           </div>
         ) : (
           <AllSectionGrid
@@ -831,6 +1810,72 @@ export const OrdersModulePage = (): JSX.Element => {
         />
       ) : null}
 
+      {mergeCapture ? (
+        <OrderCustomerCaptureModal
+          open
+          onClose={() => {
+            if (!mergeSubmitting) setMergeCapture(null);
+          }}
+          token={token}
+          title={mergeCapture.tableNames.join(" + ")}
+          subtitle="Enter the customer’s name and phone before merging these tables. Use Search customer by name to find an existing profile, or toggle Guest order to skip."
+          confirmLabel="Merge & Start Order"
+          showError={showError}
+          customFieldDefs={[]}
+          onSubmit={async (p) => {
+            setMergeSubmitting(true);
+            try {
+              const res = await apiPost<{
+                merge_id: number;
+                order_id: number;
+                table_ids: number[];
+                table_name: string;
+                customer_name: string | null;
+              }>(
+                "/api/tables/merge",
+                {
+                  table_ids: mergeCapture.tableIds,
+                  guest_order: p.guest_order,
+                  customer_name: p.guest_order ? (p.customer_name.trim() || null) : p.customer_name,
+                  customer_phone: p.guest_order ? (p.customer_phone || null) : p.customer_phone,
+                  customer_id: p.customer_id,
+                  custom_fields: p.custom_fields ?? {},
+                },
+                token
+              );
+              showSuccess("Tables merged successfully.");
+              setMergeCapture(null);
+              exitMergeMode();
+              await fetchOrders();
+              void fetchLayout();
+              void fetchMergeGroups();
+              openPosFromOrder({
+                id: res.order_id,
+                order_type: "DINE_IN",
+                status: "PENDING",
+                table_id: mergeCapture.tableIds[0] ?? null,
+                table_name: res.table_name ?? mergeCapture.tableNames.join(" + "),
+                customer_id: p.customer_id,
+                customer_name: res.customer_name,
+                customer_phone: p.guest_order ? null : p.customer_phone,
+                delivery_person: null,
+                token_number: null,
+                created_at: new Date().toISOString(),
+                total_paise: 0,
+                line_count: 0,
+                payment_status: null,
+              });
+            } catch (e) {
+              setMergeSubmitting(false);
+              if (e instanceof ApiError) {
+                throw e;
+              }
+              throw new ApiError("MERGE_FAILED", "Could not merge tables.");
+            }
+          }}
+        />
+      ) : null}
+
       <Dialog.Root open={resumeOpen} onOpenChange={(o) => !o && setResumeOpen(false)}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
@@ -919,6 +1964,60 @@ export const OrdersModulePage = (): JSX.Element => {
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
+
+      {/* Sprint 26 — Merge Mode: choose "new group" vs "extend an existing group" */}
+      <Dialog.Root open={mergeChooserOpen} onOpenChange={(o) => !o && exitMergeMode()}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl">
+            <Dialog.Title className="text-lg font-semibold text-fg-white">Merge Tables</Dialog.Title>
+            <p className="mt-1 text-sm text-fg-muted">
+              Choose how you want to merge tables on this floor.
+            </p>
+            <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+              <button
+                type="button"
+                onClick={beginNewMergeFlow}
+                className="flex flex-col items-start gap-2 rounded-lg border-2 p-4 text-left transition-colors hover:bg-white/5"
+                style={{ borderColor: "#C8B8E8" }}
+              >
+                <GitMerge className="h-6 w-6" style={{ color: "#C8B8E8" }} />
+                <span className="text-base font-semibold text-fg-white">Start New Merge Group</span>
+                <span className="text-xs text-fg-muted">Pick 2 or more empty tables on this floor to merge into a new shared order.</span>
+              </button>
+              <div
+                className="flex flex-col gap-2 rounded-lg border-2 p-4"
+                style={{ borderColor: "#C8B8E8" }}
+              >
+                <span className="text-base font-semibold text-fg-white">Add Table to Existing Group</span>
+                <span className="mb-1 text-xs text-fg-muted">Pick a group, then choose one available table to add.</span>
+                <div className="flex flex-col gap-1 overflow-y-auto" style={{ maxHeight: 180 }}>
+                  {activeFloorMergeGroups.map((g, i) => (
+                    <button
+                      key={g.merge_id}
+                      type="button"
+                      onClick={() => beginExtendFlow(g)}
+                      className="rounded-md border border-bg-page bg-bg-page/60 px-2 py-1.5 text-left text-[12px] text-fg-white hover:bg-bg-page"
+                    >
+                      <span className="mr-1.5 text-fg-muted">Group {i + 1}:</span>
+                      {g.table_names.join(", ")}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end">
+              <Button type="button" variant="secondary" onClick={exitMergeMode}>
+                Cancel
+              </Button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* The Sprint 26 Unmerge / Dissolve dialogs are now rendered inline inside
+          the order detail panel area (above, in the early-return branch), so
+          they no longer overlay the canvas. */}
     </div>
   );
 };

@@ -58,6 +58,11 @@ const RESERVATION_FILL = "#D9C8E6";
 const RESERVATION_CHAIR = "#7C5BA1";
 const RESERVATION_LOCK_STROKE = "#7C5BA1";
 
+const MERGE_OUTLINE = "#C8B8E8";
+const MERGE_SUBLABEL_COLOR = "#4A3A6A";
+/** Sprint 27 — Transfer Mode source-selection outline (stronger violet than the merge outline). */
+const TRANSFER_SOURCE_OUTLINE = "#7A60A8";
+
 const TableShape = ({
   t,
   onSelect,
@@ -67,6 +72,12 @@ const TableShape = ({
   reservationLabel,
   reservationLocked = false,
   onReservationHover,
+  mergeMode = false,
+  mergeSelectable = false,
+  mergeSelected = false,
+  transferMode = false,
+  transferSelectable = false,
+  transferSource = false,
 }: {
   t: LayoutTable;
   onSelect: (id: number, name: string) => void;
@@ -77,12 +88,40 @@ const TableShape = ({
   /** When true, paint a stronger lock indicator and show a not-allowed cursor. */
   reservationLocked?: boolean;
   onReservationHover?: (info: { label: string; x: number; y: number } | null) => void;
+  /**
+   * Sprint 26 — Merge Mode UX. When `mergeMode` is true the canvas is in selection mode:
+   * the parent decides if a table is selectable (`mergeSelectable`) and whether it's
+   * currently picked (`mergeSelected`). Selected tables get a 3px violet outline and a
+   * small checkmark; unselectable tables get the "not-allowed" cursor.
+   */
+  mergeMode?: boolean;
+  mergeSelectable?: boolean;
+  mergeSelected?: boolean;
+  /**
+   * Sprint 27 — Transfer Mode UX. When `transferMode` is true the canvas waits for a
+   * source pick (step 1) then a destination pick (step 2). The parent passes
+   * `transferSource = true` on the currently selected source so the shape draws a
+   * 3px stronger-violet outline + an arrow glyph in the top-right corner. Tables that
+   * aren't selectable in the current step show the "not-allowed" cursor.
+   */
+  transferMode?: boolean;
+  transferSelectable?: boolean;
+  transferSource?: boolean;
 }): JSX.Element => {
   const isReserved = Boolean(reservationLabel);
   const fill = isReserved ? RESERVATION_FILL : tableFillForStatus(t.canvas_status);
   const chairC = isReserved ? RESERVATION_CHAIR : chairColorForStatus(t.canvas_status);
-  const tableStroke = reservationLocked ? RESERVATION_LOCK_STROKE : "#333";
-  const tableStrokeWidth = reservationLocked ? 3 : 1;
+  const isMerged = t.canvas_status === "merged";
+  const baseStroke = reservationLocked ? RESERVATION_LOCK_STROKE : "#333";
+  const baseStrokeWidth = reservationLocked ? 3 : 1;
+  // Transfer-source outline takes precedence over the merge-selection outline because
+  // the two modes are mutually exclusive at the parent level — but be defensive.
+  const tableStroke = transferSource
+    ? TRANSFER_SOURCE_OUTLINE
+    : mergeSelected
+      ? MERGE_OUTLINE
+      : baseStroke;
+  const tableStrokeWidth = transferSource || mergeSelected ? 3 : baseStrokeWidth;
 
   /**
    * In view mode (Orders page) we want a real "this is clickable" cursor over
@@ -96,7 +135,14 @@ const TableShape = ({
     if (container) container.style.cursor = next;
   };
   const handleShapeEnter = (e: KonvaEventObject<MouseEvent>): void => {
-    applyCursor(e, reservationLocked ? "not-allowed" : "pointer");
+    const cursor = reservationLocked
+      ? "not-allowed"
+      : mergeMode && !mergeSelectable
+        ? "not-allowed"
+        : transferMode && !transferSelectable && !transferSource
+          ? "not-allowed"
+          : "pointer";
+    applyCursor(e, cursor);
     if (reservationLabel && onReservationHover) {
       const p = e.target.getStage()?.getPointerPosition();
       if (p) onReservationHover({ label: reservationLabel, x: p.x, y: p.y });
@@ -172,7 +218,52 @@ const TableShape = ({
       >
         {chairs}
         <Circle x={cx} y={cy} radius={r} fill={fill} stroke={tableStroke} strokeWidth={tableStrokeWidth} />
-        <Text x={12} y={h / 2 - 9} width={Math.max(20, w - 24)} align="center" text={label} fontSize={18} fontStyle="bold" fill="#1a3a2a" />
+        <Text
+          x={12}
+          y={isMerged ? h / 2 - 18 : h / 2 - 9}
+          width={Math.max(20, w - 24)}
+          align="center"
+          text={label}
+          fontSize={18}
+          fontStyle="bold"
+          fill="#1a3a2a"
+        />
+        {isMerged ? (
+          <Text
+            x={12}
+            y={h / 2 + 4}
+            width={Math.max(20, w - 24)}
+            align="center"
+            text="Merged"
+            fontSize={11}
+            fontStyle="bold"
+            fill={MERGE_SUBLABEL_COLOR}
+          />
+        ) : null}
+        {mergeSelected ? (
+          <Text
+            x={w - 22}
+            y={6}
+            width={20}
+            align="center"
+            text="✓"
+            fontSize={16}
+            fontStyle="bold"
+            fill={MERGE_OUTLINE}
+          />
+        ) : null}
+        {transferSource ? (
+          <Text
+            x={w - 22}
+            y={6}
+            width={20}
+            align="center"
+            text="➜"
+            fontSize={16}
+            fontStyle="bold"
+            fill={TRANSFER_SOURCE_OUTLINE}
+          />
+        ) : null}
       </Group>
     );
   }
@@ -238,7 +329,52 @@ const TableShape = ({
     >
       {chairs}
       <Rect x={0} y={0} width={w} height={h} cornerRadius={8} fill={fill} stroke={tableStroke} strokeWidth={tableStrokeWidth} />
-      <Text x={12} y={h / 2 - 15} width={Math.max(20, w - 24)} align="center" text={label} fontSize={30} fontStyle="bold" fill="#1a3a2a" />
+      <Text
+        x={12}
+        y={isMerged ? h / 2 - 24 : h / 2 - 15}
+        width={Math.max(20, w - 24)}
+        align="center"
+        text={label}
+        fontSize={30}
+        fontStyle="bold"
+        fill="#1a3a2a"
+      />
+      {isMerged ? (
+        <Text
+          x={12}
+          y={h / 2 + 12}
+          width={Math.max(20, w - 24)}
+          align="center"
+          text="Merged"
+          fontSize={14}
+          fontStyle="bold"
+          fill={MERGE_SUBLABEL_COLOR}
+        />
+      ) : null}
+      {mergeSelected ? (
+        <Text
+          x={w - 28}
+          y={8}
+          width={24}
+          align="center"
+          text="✓"
+          fontSize={22}
+          fontStyle="bold"
+          fill={MERGE_OUTLINE}
+        />
+      ) : null}
+      {transferSource ? (
+        <Text
+          x={w - 28}
+          y={8}
+          width={24}
+          align="center"
+          text="➜"
+          fontSize={22}
+          fontStyle="bold"
+          fill={TRANSFER_SOURCE_OUTLINE}
+        />
+      ) : null}
     </Group>
   );
 };
@@ -382,6 +518,27 @@ export type FloorPlanStageProps = {
    * handling itself is the caller's responsibility (the click still fires).
    */
   lockedReservedTableIds?: Set<number>;
+  /**
+   * Sprint 26 — Merge Mode. When `mergeMode` is true, table clicks call
+   * `onTableClick` as usual but the parent should treat the call as a "toggle
+   * selection" instead of "open order panel". The canvas paints a violet
+   * outline + checkmark on tables whose ids are in `mergeSelectedIds` and
+   * shows a `not-allowed` cursor on tables whose ids are *not* in
+   * `mergeSelectableIds` (when that set is provided).
+   */
+  mergeMode?: boolean;
+  mergeSelectableIds?: Set<number>;
+  mergeSelectedIds?: Set<number>;
+  /**
+   * Sprint 27 — Transfer Mode. When `transferMode` is true, table clicks still
+   * call `onTableClick` but the parent treats them as "pick source" (step 1) or
+   * "pick destination" (step 2). The canvas paints a 3px stronger-violet outline
+   * + arrow glyph on `transferSourceId` and shows the `not-allowed` cursor on
+   * tables whose ids are *not* in `transferSelectableIds` (and aren't the source).
+   */
+  transferMode?: boolean;
+  transferSourceId?: number | null;
+  transferSelectableIds?: Set<number>;
 };
 
 export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStageProps>(function FloorPlanStage(
@@ -404,6 +561,12 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
     onDeleteSectionClick,
     reservedTableMap,
     lockedReservedTableIds,
+    mergeMode = false,
+    mergeSelectableIds,
+    mergeSelectedIds,
+    transferMode = false,
+    transferSourceId = null,
+    transferSelectableIds,
   },
   ref
 ) {
@@ -608,24 +771,6 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
       }
     }
     return { w: Math.max(8000, maxX), h: Math.max(6000, maxY) };
-  }, [floor]);
-
-  const mergeBounds = useMemo(() => {
-    const map = new Map<number, LayoutTable[]>();
-    if (!floor) {
-      return map;
-    }
-    for (const s of floor.sections) {
-      for (const t of s.tables) {
-        if (!t.merge) {
-          continue;
-        }
-        const list = map.get(t.merge.merge_id) ?? [];
-        list.push(t);
-        map.set(t.merge.merge_id, list);
-      }
-    }
-    return map;
   }, [floor]);
 
   const isPanStartTarget = (target: { getClassName: () => string; name: () => string }): boolean => {
@@ -901,36 +1046,6 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
         >
           <Rect x={0} y={0} width={contentSize.w} height={contentSize.h} fill={BG} name="floor-bg" />
           {gridLines}
-          {[...mergeBounds.entries()].map(([mid, tbls]) => {
-            if (tbls.length < 2) {
-              return null;
-            }
-            let minX = Infinity;
-            let minY = Infinity;
-            let maxX = -Infinity;
-            let maxY = -Infinity;
-            for (const t of tbls) {
-              minX = Math.min(minX, t.canvas_x);
-              minY = Math.min(minY, t.canvas_y);
-              maxX = Math.max(maxX, t.canvas_x + t.canvas_width);
-              maxY = Math.max(maxY, t.canvas_y + t.canvas_height);
-            }
-            const pad = 12;
-            return (
-              <Rect
-                key={`m${mid}`}
-                x={minX - pad}
-                y={minY - pad}
-                width={maxX - minX + pad * 2}
-                height={maxY - minY + pad * 2}
-                stroke="#7EC8E3"
-                strokeWidth={3}
-                dash={[12, 6]}
-                cornerRadius={12}
-                listening={false}
-              />
-            );
-          })}
           {floor.sections.map((s) => (
             <Group key={`sec-highlight-${s.id}`}>
               <Rect
@@ -992,6 +1107,12 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
                 reservationLabel={reservedTableMap?.get(t.id)}
                 reservationLocked={lockedReservedTableIds?.has(t.id) ?? false}
                 onReservationHover={setReservationTooltip}
+                mergeMode={mergeMode}
+                mergeSelectable={mergeMode ? mergeSelectableIds?.has(t.id) ?? false : false}
+                mergeSelected={mergeMode ? mergeSelectedIds?.has(t.id) ?? false : false}
+                transferMode={transferMode}
+                transferSelectable={transferMode ? transferSelectableIds?.has(t.id) ?? false : false}
+                transferSource={transferMode ? transferSourceId === t.id : false}
               />
             )),
           ])}

@@ -30,6 +30,13 @@ export const users = sqliteTable("users", {
     .references(() => roles.id),
   isActive: integer("is_active").notNull().default(1),
   pin: text("pin"),
+  /**
+   * Sprint 28 — kitchen the staff member is assigned to. Only meaningful when the
+   * user's role has role_key = 'KITCHEN_STAFF'. NULL for all other roles and for
+   * Kitchen Staff users who have not yet been assigned a kitchen (their KITCHEN
+   * tab shows an empty state until an admin assigns them).
+   */
+  kitchenId: integer("kitchen_id"),
   createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
 }, (t) => ({

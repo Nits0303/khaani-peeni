@@ -9,6 +9,8 @@ export const floors = sqliteTable("floors", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   branchId: text("branch_id"),
   name: text("name").notNull(),
+  /** One per branch: canonical Main Floor; rename blocked in API. */
+  isDefault: integer("is_default").notNull().default(0),
   sortOrder: integer("sort_order").notNull().default(0),
   isActive: integer("is_active").notNull().default(1),
   savedZoom: real("saved_zoom"),
@@ -145,17 +147,24 @@ export const mergedTables = sqliteTable(
   "merged_tables",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    /**
+     * Internal owner of the merge group's shared order. Never surfaced in the UI.
+     * The waiter / cashier sees the full "A + B + C" composite label everywhere.
+     */
     anchorTableId: integer("anchor_table_id")
       .notNull()
       .references(() => restaurantTables.id),
     orderId: integer("order_id")
       .notNull()
       .references(() => orders.id),
+    /** Sprint 26 — branch scoping; backfilled from the linked order on existing rows. */
+    branchId: text("branch_id"),
     isActive: integer("is_active").notNull().default(1),
     createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
   },
   (t) => ({
     idxOrder: index("idx_merged_tables_order").on(t.orderId),
+    idxBranchActive: index("idx_merged_tables_branch").on(t.branchId, t.isActive),
   })
 );
 
@@ -172,5 +181,6 @@ export const mergedTableMembers = sqliteTable(
   },
   (t) => ({
     uq: uniqueIndex("merged_table_members_merge_table").on(t.mergeId, t.tableId),
+    idxTable: index("idx_merged_members_table").on(t.tableId),
   })
 );

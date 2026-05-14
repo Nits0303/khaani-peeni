@@ -38,6 +38,8 @@ export const KNOWN_PERMISSIONS = new Set([
   "CAN_MANAGE_TABLES",
   "CAN_MANAGE_NOTICES",
   "CAN_VIEW_AUDIT_LOGS",
+  "CAN_MERGE_TABLES",
+  "CAN_MANAGE_KITCHENS",
 ]);
 
 const normalizePermissions = (raw: unknown): string[] | null => {

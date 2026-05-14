@@ -36,6 +36,8 @@ export const stagedLineMergeSignature = (line: {
 export interface PosContext {
   orderId: number;
   orderType: string;
+  /** Dine-in table id — used to filter POS menu items in FLOOR_LOCKED kitchen mode. */
+  tableId: number | null;
   tableName: string | null;
   customerName: string | null;
   tokenNumber: number | null;

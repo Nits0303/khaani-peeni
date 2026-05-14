@@ -157,6 +157,9 @@ export const OrderDetailPanel = ({
   onUpdated,
   showSuccess,
   showError,
+  mergeLabel,
+  canUnmerge,
+  onUnmerge,
 }: {
   orderId: number;
   mode: "active" | "history";
@@ -172,9 +175,20 @@ export const OrderDetailPanel = ({
   onUpdated?: () => void;
   showSuccess: (msg: string) => void;
   showError: (msg: string) => void;
+  /**
+   * Sprint 26 — when this order belongs to an active merge group the parent passes
+   * the composite "T1 + T2 + T3" label so the header reads as "Table A + B + C"
+   * instead of the single anchor-table name.
+   */
+  mergeLabel?: string | null;
+  /** Whether the current user can unmerge the group (CAN_MERGE_TABLES + active merge). */
+  canUnmerge?: boolean;
+  /** Opens the parent's "Unmerge Tables" modal. */
+  onUnmerge?: () => void;
 }): JSX.Element => {
   const navigate = useNavigate();
   const accessOrders = useAuthStore((s) => s.permissions.includes("ACCESS_ORDERS"));
+  const canEditOrder = useAuthStore((s) => s.permissions.includes("CAN_EDIT_ORDER"));
   const stagedCount = useOrdersStore((s) => s.stagedCount(orderId));
   const stagedLines = useOrdersStore((s) => (mode === "active" ? s.stagedByOrderId[orderId] : undefined));
   const [data, setData] = useState<OrderDetailResponse | null>(null);
@@ -182,6 +196,8 @@ export const OrderDetailPanel = ({
   const [markOpen, setMarkOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
+  const [removeItemTarget, setRemoveItemTarget] = useState<DbItem | null>(null);
+  const [removingItem, setRemovingItem] = useState(false);
   const [loyalty, setLoyalty] = useState<LoyaltyEligibleResponse | null>(null);
   const [loyaltyBusy, setLoyaltyBusy] = useState(false);
 
@@ -278,13 +294,16 @@ export const OrderDetailPanel = ({
     }
     const o = data.order;
     if (o.order_type === "DINE_IN") {
+      if (mergeLabel && mergeLabel.trim()) {
+        return mergeLabel;
+      }
       return formatTableLabel(data.table?.name);
     }
     if (o.order_type === "DELIVERY") {
       return o.customer_name?.trim() || "Delivery";
     }
     return o.customer_name?.trim() || (o.token_number != null ? `Token #${o.token_number}` : "Takeaway");
-  }, [data]);
+  }, [data, mergeLabel]);
 
   const batchesSorted = useMemo(() => {
     if (!data) {
@@ -358,6 +377,33 @@ export const OrderDetailPanel = ({
     }
   };
 
+  const canRemoveItem = (it: DbItem): boolean =>
+    mode === "active" &&
+    canEditOrder &&
+    Boolean(data) &&
+    data!.order.status !== "BILLED" &&
+    data!.order.status !== "CANCELLED" &&
+    !it.is_cancelled &&
+    !it.food_ready_notified_at;
+
+  const doRemoveItem = async (): Promise<void> => {
+    if (!token || !removeItemTarget || removingItem) {
+      return;
+    }
+    setRemovingItem(true);
+    try {
+      await apiDelete(`/api/orders/${orderId}/items/${removeItemTarget.id}`, token);
+      showSuccess(removeItemTarget.kot_sent_at ? "Item removed and kitchen notified." : "Item removed.");
+      setRemoveItemTarget(null);
+      await load();
+      onUpdated?.();
+    } catch (e) {
+      showError(e instanceof ApiError ? e.message : "Could not remove item.");
+    } finally {
+      setRemovingItem(false);
+    }
+  };
+
   const doApplyLoyaltyDeal = async (dealId: number): Promise<void> => {
     if (!token) return;
     setLoyaltyBusy(true);
@@ -399,6 +445,15 @@ export const OrderDetailPanel = ({
   const o = data.order;
   const sb = orderStatusBadge(o.status);
   const readOnly = mode === "history";
+  /**
+   * History tab — staff can still cancel pending/in-process/completed orders that
+   * haven't been billed. The server cancel endpoint enforces the same status set,
+   * so we just mirror it here to avoid showing a button that would always 400.
+   */
+  const cancellableFromHistory =
+    readOnly &&
+    canCancel &&
+    (o.status === "PENDING" || o.status === "IN_PROCESS" || o.status === "COMPLETED");
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-bg-modal bg-bg-page">
@@ -413,10 +468,12 @@ export const OrderDetailPanel = ({
               <span className={`rounded px-2 py-0.5 text-xs font-medium ${sb.className}`}>{sb.label}</span>
             </div>
             <p className="mt-1 text-sm text-accent">{formatRunningElapsed(o.created_at, nowMs)}</p>
-            {readOnly ? <p className="mt-1 text-xs uppercase tracking-wide text-fg-muted">Read only</p> : null}
+            {readOnly && !cancellableFromHistory ? (
+              <p className="mt-1 text-xs uppercase tracking-wide text-fg-muted">Read only</p>
+            ) : null}
           </div>
         </div>
-        {!readOnly && canCancel ? (
+        {(!readOnly && (canCancel || (canUnmerge && onUnmerge))) || cancellableFromHistory ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button type="button" variant="ghost" size="icon" className="text-fg-muted" aria-label="Order actions">
@@ -424,9 +481,19 @@ export const OrderDetailPanel = ({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="border-bg-modal bg-bg-card">
-              <DropdownMenuItem className="text-fg-white focus:bg-bg-modal" onClick={() => setCancelOpen(true)}>
-                Cancel Order…
-              </DropdownMenuItem>
+              {!readOnly && canUnmerge && onUnmerge ? (
+                <DropdownMenuItem
+                  className="text-fg-white focus:bg-bg-modal"
+                  onClick={() => onUnmerge()}
+                >
+                  Unmerge Tables…
+                </DropdownMenuItem>
+              ) : null}
+              {(!readOnly && canCancel) || cancellableFromHistory ? (
+                <DropdownMenuItem className="text-fg-white focus:bg-bg-modal" onClick={() => setCancelOpen(true)}>
+                  Cancel Order…
+                </DropdownMenuItem>
+              ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
@@ -618,18 +685,30 @@ export const OrderDetailPanel = ({
                         ))}
                         {it.notes ? <p className="mt-1 text-xs text-fg-muted">Note: {it.notes}</p> : null}
                       </div>
-                      {it.is_loyalty_reward ? (
-                        <div className="text-right text-sm">
-                          <p className="text-xs text-fg-muted line-through">
-                            {formatMoney(currencySymbol, (it.loyalty_gst_base_price ?? 0) * it.quantity)}
+                      <div className="flex flex-col items-end gap-2 text-right">
+                        {it.is_loyalty_reward ? (
+                          <div className="text-sm">
+                            <p className="text-xs text-fg-muted line-through">
+                              {formatMoney(currencySymbol, (it.loyalty_gst_base_price ?? 0) * it.quantity)}
+                            </p>
+                            <p className="font-medium text-accent">{formatMoney(currencySymbol, 0)}</p>
+                          </div>
+                        ) : (
+                          <p className={`text-sm text-fg-white ${it.is_cancelled ? "line-through" : ""}`}>
+                            {formatMoney(currencySymbol, lineTotalPaise(it.price_snapshot, it.modifiers, it.quantity))}
                           </p>
-                          <p className="font-medium text-accent">{formatMoney(currencySymbol, 0)}</p>
-                        </div>
-                      ) : (
-                        <p className={`text-sm text-fg-white ${it.is_cancelled ? "line-through" : ""}`}>
-                          {formatMoney(currencySymbol, lineTotalPaise(it.price_snapshot, it.modifiers, it.quantity))}
-                        </p>
-                      )}
+                        )}
+                        {canRemoveItem(it) ? (
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 rounded border border-fg-red/40 px-2 py-1 text-xs font-medium text-fg-red hover:bg-fg-red/10"
+                            onClick={() => setRemoveItemTarget(it)}
+                          >
+                            <X className="h-3 w-3" aria-hidden />
+                            Remove
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   </li>
                 ))}
@@ -666,18 +745,30 @@ export const OrderDetailPanel = ({
                         </p>
                         {it.is_cancelled ? <span className="text-xs font-semibold uppercase text-fg-red">Cancelled</span> : null}
                       </div>
-                      {it.is_loyalty_reward ? (
-                        <div className="text-right text-sm">
-                          <p className="text-xs text-fg-muted line-through">
-                            {formatMoney(currencySymbol, (it.loyalty_gst_base_price ?? 0) * it.quantity)}
+                      <div className="flex flex-col items-end gap-2 text-right">
+                        {it.is_loyalty_reward ? (
+                          <div className="text-sm">
+                            <p className="text-xs text-fg-muted line-through">
+                              {formatMoney(currencySymbol, (it.loyalty_gst_base_price ?? 0) * it.quantity)}
+                            </p>
+                            <p className="font-medium text-accent">{formatMoney(currencySymbol, 0)}</p>
+                          </div>
+                        ) : (
+                          <p className="text-sm text-fg-white">
+                            {formatMoney(currencySymbol, lineTotalPaise(it.price_snapshot, it.modifiers, it.quantity))}
                           </p>
-                          <p className="font-medium text-accent">{formatMoney(currencySymbol, 0)}</p>
-                        </div>
-                      ) : (
-                        <p className="text-sm text-fg-white">
-                          {formatMoney(currencySymbol, lineTotalPaise(it.price_snapshot, it.modifiers, it.quantity))}
-                        </p>
-                      )}
+                        )}
+                        {canRemoveItem(it) ? (
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 rounded border border-fg-red/40 px-2 py-1 text-xs font-medium text-fg-red hover:bg-fg-red/10"
+                            onClick={() => setRemoveItemTarget(it)}
+                          >
+                            <X className="h-3 w-3" aria-hidden />
+                            Remove
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   </li>
                 ))}
@@ -731,6 +822,27 @@ export const OrderDetailPanel = ({
           </div>
         </footer>
       ) : null}
+
+      <ConfirmationModal
+        open={Boolean(removeItemTarget)}
+        title="Remove Item"
+        description={
+          removeItemTarget?.kot_sent_at
+            ? "This item was already sent to the kitchen. Removing it will cancel the line and send a cancellation KOT, as long as the kitchen has not marked it cooked."
+            : "This item has not been sent to the kitchen yet. Removing it will cancel the line from this order."
+        }
+        warning={
+          removeItemTarget?.food_ready_notified_at
+            ? "This item is already marked cooked and cannot be removed."
+            : undefined
+        }
+        destructive
+        confirmDisabled={removingItem || Boolean(removeItemTarget?.food_ready_notified_at)}
+        onCancel={() => {
+          if (!removingItem) setRemoveItemTarget(null);
+        }}
+        onConfirm={() => void doRemoveItem()}
+      />
 
       <ConfirmationModal
         open={markOpen}

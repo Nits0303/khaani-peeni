@@ -5,7 +5,9 @@ import { getDb } from "../db";
 import {
   banquets,
   banquetBookings,
+  branchKitchenConfig,
   floors,
+  kitchens,
   mergedTableMembers,
   mergedTables,
   orders,
@@ -21,6 +23,7 @@ import { orderTotalsSummary } from "../lib/order-totals";
 import { outletLocalDateString } from "../lib/outlet-time";
 import { checkPermission } from "../lib/permissions";
 import { recordSyncEventFromRequest } from "../lib/sync-event";
+import { MAIN_FLOOR_NAME } from "../lib/main-floor";
 
 const router = Router();
 
@@ -127,7 +130,8 @@ router.get("/layout", (req, res) => {
       .insert(floors)
       .values({
         branchId,
-        name: "Main Floor",
+        name: MAIN_FLOOR_NAME,
+        isDefault: 1,
         sortOrder: 0,
         isActive: 1,
         createdAt: now,
@@ -152,6 +156,30 @@ router.get("/layout", (req, res) => {
           updatedAt: now,
         })
         .run();
+      const hasKitchen = db
+        .select({ id: kitchens.id })
+        .from(kitchens)
+        .where(eq(kitchens.branchId, branchId))
+        .limit(1)
+        .get();
+      if (!hasKitchen) {
+        const cfgRow = db.select().from(branchKitchenConfig).where(eq(branchKitchenConfig.branchId, branchId)).get();
+        if (!cfgRow) {
+          db.insert(branchKitchenConfig).values({ branchId, mode: "SINGULAR" }).run();
+        }
+        db.insert(kitchens)
+          .values({
+            branchId,
+            name: "Main Kitchen",
+            mode: "SINGULAR",
+            floorId: createdFloor.id,
+            isActive: 1,
+            isMain: 1,
+            pendingSingularActivation: 0,
+            deactivatedByModeSwitch: 0,
+          })
+          .run();
+      }
       floorRows = [createdFloor];
     }
   }
@@ -384,6 +412,7 @@ router.get("/layout", (req, res) => {
     return {
       id: f.id,
       name: f.name,
+      is_default: (f.isDefault ?? 0) === 1,
       sort_order: f.sortOrder,
       is_active: Boolean(f.isActive),
       saved_zoom: f.savedZoom ?? null,
@@ -540,6 +569,33 @@ router.post("/save-layout", (req, res) => {
       }
       if (zoom < 0.1 || zoom > 2.0) {
         sendError(res, 400, "INVALID_VIEWPORT", "Viewport values are out of range.");
+        return;
+      }
+    }
+  }
+
+  for (const f of payloadFloors) {
+    if (!Number.isInteger(f.id)) {
+      continue;
+    }
+    const pre = db.select().from(floors).where(eq(floors.id, f.id)).get();
+    if (!pre || pre.branchId !== branchId) {
+      continue;
+    }
+    const isDefaultFloor = (pre.isDefault ?? 0) === 1;
+    if (typeof f.name === "string" && f.name.trim()) {
+      const trimmed = f.name.trim();
+      if (isDefaultFloor && trimmed !== MAIN_FLOOR_NAME) {
+        sendError(res, 400, "FLOOR_NAME_LOCKED", "The default floor name cannot be changed.");
+        return;
+      }
+      if (!isDefaultFloor && trimmed === MAIN_FLOOR_NAME) {
+        sendError(
+          res,
+          400,
+          "RESERVED_FLOOR_NAME",
+          `"${MAIN_FLOOR_NAME}" is reserved for the default floor.`
+        );
         return;
       }
     }
@@ -714,6 +770,15 @@ router.post("/floors", (req, res) => {
     sendError(res, 400, "VALIDATION_ERROR", "Floor name is required.");
     return;
   }
+  if (name === MAIN_FLOOR_NAME) {
+    sendError(
+      res,
+      400,
+      "RESERVED_FLOOR_NAME",
+      `"${MAIN_FLOOR_NAME}" is reserved for the default floor.`
+    );
+    return;
+  }
   const db = getDb();
   const maxSort =
     db
@@ -724,7 +789,7 @@ router.post("/floors", (req, res) => {
   const now = new Date().toISOString();
   const ins = db
     .insert(floors)
-    .values({ name, branchId, sortOrder: maxSort + 1, isActive: 1, createdAt: now, updatedAt: now })
+    .values({ name, branchId, isDefault: 0, sortOrder: maxSort + 1, isActive: 1, createdAt: now, updatedAt: now })
     .returning()
     .get();
   if (!ins) {
@@ -791,6 +856,20 @@ router.put("/floors/:id", (req, res) => {
     sendError(res, 404, "NOT_FOUND", "Floor not found.");
     return;
   }
+  const isDefaultFloor = (cur.isDefault ?? 0) === 1;
+  if (isDefaultFloor && name !== MAIN_FLOOR_NAME) {
+    sendError(res, 400, "FLOOR_NAME_LOCKED", "The default floor name cannot be changed.");
+    return;
+  }
+  if (!isDefaultFloor && name === MAIN_FLOOR_NAME) {
+    sendError(
+      res,
+      400,
+      "RESERVED_FLOOR_NAME",
+      `"${MAIN_FLOOR_NAME}" is reserved for the default floor.`
+    );
+    return;
+  }
   const now = new Date().toISOString();
   db.update(floors).set({ name, updatedAt: now }).where(eq(floors.id, id)).run();
   insertAuditLog({
@@ -825,6 +904,15 @@ router.delete("/floors/:id", (req, res) => {
   }
   const branchId = activeBranch.id;
   const db = getDb();
+  const cur = db.select().from(floors).where(and(eq(floors.id, id), eq(floors.branchId, branchId))).get();
+  if (!cur) {
+    sendError(res, 404, "NOT_FOUND", "Floor not found.");
+    return;
+  }
+  if ((cur.isDefault ?? 0) === 1) {
+    sendError(res, 400, "DEFAULT_FLOOR_PROTECTED", "The default floor cannot be deleted.");
+    return;
+  }
   const totalFloors = Number(db.select({ c: count() }).from(floors).where(eq(floors.branchId, branchId)).get()?.c ?? 0);
   if (totalFloors <= 1) {
     sendError(res, 400, "LAST_FLOOR", "At least one floor must exist.");
@@ -855,7 +943,6 @@ router.delete("/floors/:id", (req, res) => {
     sendError(res, 400, "FLOOR_NOT_EMPTY", "Remove sections, tables, and banquets from this floor first.");
     return;
   }
-  const cur = db.select().from(floors).where(and(eq(floors.id, id), eq(floors.branchId, branchId))).get();
   db.delete(floors).where(and(eq(floors.id, id), eq(floors.branchId, branchId))).run();
   insertAuditLog({
     userId,

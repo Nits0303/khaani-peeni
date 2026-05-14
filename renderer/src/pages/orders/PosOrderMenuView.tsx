@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check, Tag } from "lucide-react";
+import { ArrowLeft, Check, MoreVertical, Tag } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@renderer/components/ui/dropdown-menu";
 import { Input } from "@renderer/components/ui/input";
+import { ConfirmationModal } from "@renderer/components/modals/ConfirmationModal";
 import { PosOrderPanel } from "@renderer/components/orders/PosOrderPanel";
-import { ApiError, apiGet } from "@renderer/lib/api";
+import { ApiError, apiGet, apiPost } from "@renderer/lib/api";
 import { formatMoney } from "@renderer/lib/format-money";
 import { formatTableLabel } from "@renderer/lib/format-table-name";
 import { subscribeRealtimeEvent } from "@renderer/lib/realtime";
@@ -11,6 +18,7 @@ import { cn } from "@renderer/lib/utils";
 import { useAuthStore } from "@renderer/stores/auth-store";
 import { useOrdersStore, type StagedModifier } from "@renderer/stores/orders-store";
 import { useSettingsStore } from "@renderer/stores/settings-store";
+import { useToast } from "@renderer/hooks/useToast";
 import { useUIStore } from "@renderer/stores/ui-store";
 import type { PosCategory, PosItem } from "@renderer/pages/orders/pos-menu-types";
 
@@ -32,17 +40,25 @@ export const PosOrderMenuView = ({
   onBack,
   onKotSuccess,
   canSendKot,
+  canCancel,
 }: {
   onBack: () => void;
   onKotSuccess: () => void;
   canSendKot: boolean;
+  canCancel: boolean;
 }): JSX.Element => {
   const token = useAuthStore((s) => s.token);
   const currencySymbol = useSettingsStore((s) => s.outlet.currencySymbol ?? "₹");
   const posContext = useOrdersStore((s) => s.posContext);
   const closePosAndHold = useOrdersStore((s) => s.closePosAndHold);
   const addOrMergeStagedItem = useOrdersStore((s) => s.addOrMergeStagedItem);
+  const stagedForOrder = useOrdersStore((s) =>
+    posContext ? s.stagedByOrderId[posContext.orderId] ?? [] : []
+  );
   const setPosMenuSidebarIconsOnly = useUIStore((s) => s.setPosMenuSidebarIconsOnly);
+  const { showError, showSuccess } = useToast();
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
   const [posData, setPosData] = useState<PosDataResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -69,13 +85,21 @@ export const PosOrderMenuView = ({
       return;
     }
     try {
-      const data = await apiGet<PosDataResponse>("/api/menu/pos-data", token);
+      const dineInTableId =
+        posContext != null &&
+        posContext.orderType === "DINE_IN" &&
+        posContext.tableId != null &&
+        Number.isFinite(posContext.tableId)
+          ? posContext.tableId
+          : null;
+      const qs = dineInTableId != null ? `?table_id=${dineInTableId}` : "";
+      const data = await apiGet<PosDataResponse>(`/api/menu/pos-data${qs}`, token);
       setPosData(data);
       setLoadError(null);
     } catch (e) {
       setLoadError(e instanceof ApiError ? e.message : "Could not load menu.");
     }
-  }, [token]);
+  }, [token, posContext?.orderType, posContext?.tableId]);
 
   useEffect(() => {
     void loadPos();
@@ -179,6 +203,7 @@ export const PosOrderMenuView = ({
   }, [posContext]);
 
   const categories = posData?.categories ?? [];
+  const hasAnyVisibleItems = useMemo(() => categories.some((c) => c.items.length > 0), [categories]);
   const selectedCategory = categories.find((c) => c.id === selectedCategoryId);
 
   useEffect(() => {
@@ -303,9 +328,36 @@ export const PosOrderMenuView = ({
   };
 
   const back = (): void => {
+    // Sprint 26 follow-up: a dine-in capture creates an empty PENDING order
+    // shell before the staff actually adds any items. If they back out without
+    // staging or sending anything, drop the shell so it doesn't pile up under
+    // the table's order picker. The server only deletes orders that are still
+    // empty server-side, so this is safe even if another device added items.
+    const ctx = posContext;
+    if (ctx && token && stagedForOrder.length === 0) {
+      void apiPost(`/api/orders/${ctx.orderId}/discard-empty`, {}, token).catch(() => {
+        // best-effort cleanup — silently ignore failures
+      });
+    }
     closePosAndHold();
     onBack();
   };
+
+  const handleCancel = useCallback(async (): Promise<void> => {
+    if (!posContext || !token || cancelling) return;
+    setCancelling(true);
+    try {
+      await apiPost(`/api/orders/${posContext.orderId}/cancel`, {}, token);
+      showSuccess("Order cancelled.");
+      setCancelOpen(false);
+      closePosAndHold();
+      onBack();
+    } catch (e) {
+      showError(e instanceof ApiError ? e.message : "Could not cancel order.");
+    } finally {
+      setCancelling(false);
+    }
+  }, [posContext, token, cancelling, showSuccess, showError, closePosAndHold, onBack]);
 
   if (!posContext) {
     return (
@@ -322,7 +374,42 @@ export const PosOrderMenuView = ({
           <ArrowLeft className="h-5 w-5" />
         </Button>
         <h1 className="min-w-0 flex-1 truncate text-lg font-semibold text-fg-white">{headerLabel}</h1>
+        {canCancel ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="shrink-0 text-fg-muted"
+                aria-label="Order actions"
+              >
+                <MoreVertical className="h-5 w-5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="border-bg-modal bg-bg-card">
+              <DropdownMenuItem
+                className="text-fg-white focus:bg-bg-modal"
+                onClick={() => setCancelOpen(true)}
+              >
+                Cancel Order…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
       </header>
+
+      <ConfirmationModal
+        open={cancelOpen}
+        title="Cancel Order"
+        description="This order and all its items will be cancelled. If this order has been sent to the kitchen, the kitchen will be notified of the cancellation. This action cannot be undone."
+        destructive
+        confirmDisabled={cancelling}
+        onCancel={() => {
+          if (!cancelling) setCancelOpen(false);
+        }}
+        onConfirm={() => void handleCancel()}
+      />
 
       {loadError ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-fg-muted">
@@ -336,125 +423,141 @@ export const PosOrderMenuView = ({
       ) : (
         <div className="flex min-h-0 flex-1 flex-row">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="relative h-11 shrink-0 border-b border-bg-modal">
-              {tabFade.left ? (
-                <div
-                  className="pointer-events-none absolute left-0 top-0 z-[1] h-full w-8 bg-gradient-to-r from-bg-page to-transparent"
-                  aria-hidden
-                />
-              ) : null}
-              {tabFade.right ? (
-                <div
-                  className="pointer-events-none absolute right-0 top-0 z-[1] h-full w-8 bg-gradient-to-l from-bg-page to-transparent"
-                  aria-hidden
-                />
-              ) : null}
-              <div
-                ref={tabScrollRef}
-                onScroll={updateTabFade}
-                className={cn(
-                  "no-scrollbar flex h-full items-stretch gap-2 overflow-x-auto scroll-smooth px-3 py-1.5",
-                  searchActive && "pointer-events-none opacity-40"
-                )}
-                aria-hidden={searchActive}
-              >
-                {categories.map((c) => {
-                  const active = c.id === selectedCategoryId && !searchActive;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className={cn(
-                        "shrink-0 whitespace-nowrap rounded-md px-3 py-2 text-[13px] font-medium transition-colors",
-                        active ? "bg-accent text-bg-page" : "bg-bg-card text-fg-muted hover:text-fg-white"
-                      )}
-                      onClick={() => {
-                        setSelectedCategoryId(c.id);
-                        collapseIfExpanded();
-                      }}
-                    >
-                      {c.name}
-                    </button>
-                  );
-                })}
+            {!hasAnyVisibleItems && !searchActive ? (
+              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+                <p className="max-w-md text-fg-white">No menu items are available for this table.</p>
+                <p className="max-w-md text-sm text-fg-muted">
+                  In Floor-Locked kitchen mode, only items assigned to a kitchen on this table&apos;s floor appear
+                  here. Assign items to that kitchen in Menu, or link a kitchen to this floor in Settings → Business
+                  configuration.
+                </p>
+                <Button type="button" variant="secondary" onClick={() => void loadPos()}>
+                  Refresh menu
+                </Button>
               </div>
-            </div>
-
-            <div className="shrink-0 border-b border-bg-modal/50 p-3">
-              <Input
-                placeholder="Search menu…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="max-w-md bg-bg-card"
-              />
-            </div>
-
-            <div ref={itemsGridRef} className="min-h-0 flex-1 overflow-y-auto p-4">
-              {searchActive ? (
-                <div className="grid auto-rows-min grid-cols-3 items-start gap-3 min-[1400px]:grid-cols-4">
-                  {searchResults.map(({ categoryName, item }) => {
-                    const key = itemExpandKey(item);
-                    const exp = expandedItemKey === key;
-                    return (
-                      <PosItemCard
-                        key={key}
-                        item={item}
-                        expanded={exp}
-                        flash={flashKey === key}
-                        currencySymbol={currencySymbol}
-                        categoryName={categoryName}
-                        promoEligible={isPromoEligible(item.id)}
-                        selectedVariantId={selectedVariantId}
-                        itemQty={itemQty}
-                        variantError={variantError}
-                        modifierQty={modifierQty}
-                        onToggle={() => (exp ? collapseIfExpanded() : openExpand(item))}
-                        onSelectVariant={setSelectedVariantId}
-                        onItemQtyDelta={(delta) => setItemQty((q) => Math.max(1, q + delta))}
-                        onModDelta={(mid, delta) =>
-                          setModifierQty((mq) => {
-                            const cur = mq[mid] ?? 0;
-                            return { ...mq, [mid]: Math.max(0, cur + delta) };
-                          })
-                        }
-                        onAdd={() => onAddItem(item)}
-                      />
-                    );
-                  })}
+            ) : (
+              <>
+                <div className="relative h-11 shrink-0 border-b border-bg-modal">
+                  {tabFade.left ? (
+                    <div
+                      className="pointer-events-none absolute left-0 top-0 z-[1] h-full w-8 bg-gradient-to-r from-bg-page to-transparent"
+                      aria-hidden
+                    />
+                  ) : null}
+                  {tabFade.right ? (
+                    <div
+                      className="pointer-events-none absolute right-0 top-0 z-[1] h-full w-8 bg-gradient-to-l from-bg-page to-transparent"
+                      aria-hidden
+                    />
+                  ) : null}
+                  <div
+                    ref={tabScrollRef}
+                    onScroll={updateTabFade}
+                    className={cn(
+                      "no-scrollbar flex h-full items-stretch gap-2 overflow-x-auto scroll-smooth px-3 py-1.5",
+                      searchActive && "pointer-events-none opacity-40"
+                    )}
+                    aria-hidden={searchActive}
+                  >
+                    {categories.map((c) => {
+                      const active = c.id === selectedCategoryId && !searchActive;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className={cn(
+                            "shrink-0 whitespace-nowrap rounded-md px-3 py-2 text-[13px] font-medium transition-colors",
+                            active ? "bg-accent text-bg-page" : "bg-bg-card text-fg-muted hover:text-fg-white"
+                          )}
+                          onClick={() => {
+                            setSelectedCategoryId(c.id);
+                            collapseIfExpanded();
+                          }}
+                        >
+                          {c.name}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              ) : (
-                <div className="grid auto-rows-min grid-cols-3 items-start gap-3 min-[1400px]:grid-cols-4">
-                  {(selectedCategory?.items ?? []).map((item) => {
-                    const key = itemExpandKey(item);
-                    const exp = expandedItemKey === key;
-                    return (
-                      <PosItemCard
-                        key={key}
-                        item={item}
-                        expanded={exp}
-                        flash={flashKey === key}
-                        currencySymbol={currencySymbol}
-                        promoEligible={isPromoEligible(item.id)}
-                        selectedVariantId={selectedVariantId}
-                        itemQty={itemQty}
-                        variantError={variantError}
-                        modifierQty={modifierQty}
-                        onToggle={() => (exp ? collapseIfExpanded() : openExpand(item))}
-                        onSelectVariant={setSelectedVariantId}
-                        onItemQtyDelta={(delta) => setItemQty((q) => Math.max(1, q + delta))}
-                        onModDelta={(mid, delta) =>
-                          setModifierQty((mq) => {
-                            const cur = mq[mid] ?? 0;
-                            return { ...mq, [mid]: Math.max(0, cur + delta) };
-                          })
-                        }
-                        onAdd={() => onAddItem(item)}
-                      />
-                    );
-                  })}
+
+                <div className="shrink-0 border-b border-bg-modal/50 p-3">
+                  <Input
+                    placeholder="Search menu…"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    className="max-w-md bg-bg-card"
+                  />
                 </div>
-              )}
-            </div>
+
+                <div ref={itemsGridRef} className="min-h-0 flex-1 overflow-y-auto p-4">
+                  {searchActive ? (
+                    <div className="grid auto-rows-min grid-cols-3 items-start gap-3 min-[1400px]:grid-cols-4">
+                      {searchResults.map(({ categoryName, item }) => {
+                        const key = itemExpandKey(item);
+                        const exp = expandedItemKey === key;
+                        return (
+                          <PosItemCard
+                            key={key}
+                            item={item}
+                            expanded={exp}
+                            flash={flashKey === key}
+                            currencySymbol={currencySymbol}
+                            categoryName={categoryName}
+                            promoEligible={isPromoEligible(item.id)}
+                            selectedVariantId={selectedVariantId}
+                            itemQty={itemQty}
+                            variantError={variantError}
+                            modifierQty={modifierQty}
+                            onToggle={() => (exp ? collapseIfExpanded() : openExpand(item))}
+                            onSelectVariant={setSelectedVariantId}
+                            onItemQtyDelta={(delta) => setItemQty((q) => Math.max(1, q + delta))}
+                            onModDelta={(mid, delta) =>
+                              setModifierQty((mq) => {
+                                const cur = mq[mid] ?? 0;
+                                return { ...mq, [mid]: Math.max(0, cur + delta) };
+                              })
+                            }
+                            onAdd={() => onAddItem(item)}
+                          />
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="grid auto-rows-min grid-cols-3 items-start gap-3 min-[1400px]:grid-cols-4">
+                      {(selectedCategory?.items ?? []).map((item) => {
+                        const key = itemExpandKey(item);
+                        const exp = expandedItemKey === key;
+                        return (
+                          <PosItemCard
+                            key={key}
+                            item={item}
+                            expanded={exp}
+                            flash={flashKey === key}
+                            currencySymbol={currencySymbol}
+                            promoEligible={isPromoEligible(item.id)}
+                            selectedVariantId={selectedVariantId}
+                            itemQty={itemQty}
+                            variantError={variantError}
+                            modifierQty={modifierQty}
+                            onToggle={() => (exp ? collapseIfExpanded() : openExpand(item))}
+                            onSelectVariant={setSelectedVariantId}
+                            onItemQtyDelta={(delta) => setItemQty((q) => Math.max(1, q + delta))}
+                            onModDelta={(mid, delta) =>
+                              setModifierQty((mq) => {
+                                const cur = mq[mid] ?? 0;
+                                return { ...mq, [mid]: Math.max(0, cur + delta) };
+                              })
+                            }
+                            onAdd={() => onAddItem(item)}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
 
           <PosOrderPanel

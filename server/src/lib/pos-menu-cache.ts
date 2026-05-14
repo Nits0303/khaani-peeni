@@ -1,6 +1,8 @@
-import { and, asc, eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { getDb } from "../db";
 import { categories, items, modifiers, variants } from "../db/schema/menu";
+import { branchKitchenConfig, kitchens } from "../db/schema/kitchens";
+import { restaurantTables } from "../db/schema/tables";
 
 export interface PosVariant {
   id: number;
@@ -20,6 +22,8 @@ export interface PosItem {
   name: string;
   is_taxable: boolean;
   show_in_menu: boolean;
+  /** Sprint 28 — kitchen station; used for FLOOR_LOCKED POS menu filtering by table floor. */
+  kitchen_id: number | null;
   variants: PosVariant[];
   modifiers: PosModifier[];
 }
@@ -95,6 +99,7 @@ const buildPosDataFromDb = (branchId: string): PosDataPayload => {
         name: it.name,
         is_taxable: Boolean(it.isTaxable),
         show_in_menu: Boolean(it.showInMenu),
+        kitchen_id: it.kitchenId ?? null,
         variants: variantRows.map((v) => ({
           id: v.id,
           name: v.name,
@@ -127,6 +132,80 @@ const buildPosDataFromDb = (branchId: string): PosDataPayload => {
       item_count: itemCount,
     },
   };
+};
+
+/**
+ * FLOOR_LOCKED: show items whose primary kitchen is on `tableFloorId`, or whose primary
+ * kitchen is inactive with a KOT fallback (still orderable from this table).
+ */
+const filterPosDataByFloorLockedFloor = (base: PosDataPayload, branchId: string, tableFloorId: number): PosDataPayload => {
+  const db = getDb();
+  const cfg = db.select().from(branchKitchenConfig).where(eq(branchKitchenConfig.branchId, branchId)).get();
+  if (!cfg || cfg.mode !== "FLOOR_LOCKED") {
+    return base;
+  }
+
+  const allK = db.select().from(kitchens).where(eq(kitchens.branchId, branchId)).all();
+  const kById = new Map(allK.map((k) => [k.id, k]));
+
+  const itemVisible = (it: PosItem): boolean => {
+    if (it.kitchen_id == null) {
+      return false;
+    }
+    const pk = kById.get(it.kitchen_id);
+    if (!pk) {
+      return false;
+    }
+    if (pk.isActive === 1) {
+      return pk.floorId === tableFloorId;
+    }
+    return pk.fallbackKitchenId != null;
+  };
+
+  const categories = base.categories
+    .map((c) => ({
+      ...c,
+      items: c.items.filter(itemVisible),
+    }))
+    .filter((c) => c.items.length > 0);
+  const item_count = categories.reduce((acc, c) => acc + c.items.length, 0);
+  return {
+    ...base,
+    categories,
+    cache: { ...base.cache, item_count, category_count: categories.length },
+  };
+};
+
+export const getPosMenuPayloadForRequest = (
+  branchId: string,
+  tableId: number | null | undefined,
+  floorIdOverride: number | null | undefined = undefined
+): PosDataPayload => {
+  const base = getPosMenuPayload(branchId);
+  const db = getDb();
+  const cfg = db.select().from(branchKitchenConfig).where(eq(branchKitchenConfig.branchId, branchId)).get();
+  if (!cfg || cfg.mode !== "FLOOR_LOCKED") {
+    return base;
+  }
+
+  let effectiveFloor: number | null = null;
+  if (floorIdOverride != null && Number.isInteger(floorIdOverride) && floorIdOverride > 0) {
+    effectiveFloor = floorIdOverride;
+  } else if (tableId != null && Number.isInteger(tableId) && tableId > 0) {
+    const tbl = db
+      .select({ floorId: restaurantTables.floorId, tblBranchId: restaurantTables.branchId })
+      .from(restaurantTables)
+      .where(eq(restaurantTables.id, tableId))
+      .get();
+    if (tbl && (tbl.tblBranchId == null || tbl.tblBranchId === branchId) && tbl.floorId != null) {
+      effectiveFloor = tbl.floorId;
+    }
+  }
+
+  if (effectiveFloor == null) {
+    return base;
+  }
+  return filterPosDataByFloorLockedFloor(base, branchId, effectiveFloor);
 };
 
 export const invalidatePosDataCache = (branchId?: string): void => {

@@ -1,6 +1,16 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import type { AppDatabase } from "../db";
-import { kotBatchItems, kotBatches, orderItemModifiers, orderItems, orders, restaurantTables } from "../db/schema";
+import {
+  kitchens,
+  kotBatchItems,
+  kotBatches,
+  mergedTableMembers,
+  mergedTables,
+  orderItemModifiers,
+  orderItems,
+  orders,
+  restaurantTables,
+} from "../db/schema";
 
 type Db = AppDatabase;
 
@@ -57,11 +67,33 @@ export const buildKotSocketPayload = (
   if (!orderRow) {
     return null;
   }
-  const tableName =
-    orderRow.tableId !== null
-      ? db.select({ name: restaurantTables.name }).from(restaurantTables).where(eq(restaurantTables.id, orderRow.tableId)).get()
-          ?.name ?? null
-      : null;
+  // Sprint 26 — for orders that own an active merge group, the KOT header reads the full
+  // composite name "Table A + B + C". Falls back to the single-table name otherwise.
+  const activeMerge = db
+    .select({ id: mergedTables.id })
+    .from(mergedTables)
+    .where(and(eq(mergedTables.orderId, orderRow.id), eq(mergedTables.isActive, 1)))
+    .get();
+  let tableName: string | null = null;
+  if (activeMerge) {
+    const memberNames = db
+      .select({ name: restaurantTables.name })
+      .from(mergedTableMembers)
+      .innerJoin(restaurantTables, eq(mergedTableMembers.tableId, restaurantTables.id))
+      .where(eq(mergedTableMembers.mergeId, activeMerge.id))
+      .orderBy(asc(mergedTableMembers.id))
+      .all();
+    if (memberNames.length > 0) {
+      tableName = memberNames.map((r) => r.name).join(" + ");
+    }
+  }
+  if (tableName === null) {
+    tableName =
+      orderRow.tableId !== null
+        ? db.select({ name: restaurantTables.name }).from(restaurantTables).where(eq(restaurantTables.id, orderRow.tableId)).get()
+            ?.name ?? null
+        : null;
+  }
   const links = db
     .select({ orderItemId: kotBatchItems.orderItemId })
     .from(kotBatchItems)
@@ -76,6 +108,16 @@ export const buildKotSocketPayload = (
     .all();
   const kot_number = batchesForOrder.findIndex((b) => b.id === batchId) + 1;
   const items = buildKotItemsPayload(db, itemIds);
+  // Sprint 28 — route metadata for the kitchen-display filter and KOT print header.
+  let kitchenName: string | null = null;
+  if (batch.kitchenId != null) {
+    const k = db
+      .select({ name: kitchens.name })
+      .from(kitchens)
+      .where(eq(kitchens.id, batch.kitchenId))
+      .get();
+    kitchenName = k?.name ?? null;
+  }
   return {
     batch: {
       id: batch.id,
@@ -86,12 +128,19 @@ export const buildKotSocketPayload = (
       sent_by: batch.sentBy,
       order_type: orderRow.orderType,
       order_status: orderRow.status,
+      // Sprint 27 follow-up — newly-sent batches always start as "not started"
+      // (NULL), even when the order is already IN_PROCESS from an earlier batch.
+      // The kitchen view uses this field, not order_status, to decide if a card
+      // shows the "Mark in process" button.
+      kitchen_started_at: batch.kitchenStartedAt ?? null,
       table_id: orderRow.tableId,
       table_name: tableName,
       customer_name: orderRow.customerName,
       customer_phone: orderRow.customerPhone,
       token_number: orderRow.tokenNumber,
       is_cancellation: isCancellation,
+      kitchen_id: batch.kitchenId ?? null,
+      kitchen_name: kitchenName,
       items: items.map((it) => ({
         order_item_id: it.order_item_id,
         item_name: it.is_loyalty_reward ? `${it.item_name_snapshot} (Loyalty)` : it.item_name_snapshot,

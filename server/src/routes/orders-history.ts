@@ -112,6 +112,9 @@ export const handleOrdersHistoryGet = (req: Request, res: Response): void => {
   const partyPreset = typeof req.query.party_preset === "string" ? req.query.party_preset.trim() : "any";
   const statusParam = typeof req.query.status === "string" ? req.query.status.trim() : "";
   const pastHourAddon = req.query.past_hour === "1" || req.query.past_hour === "true";
+  const segmentRaw = typeof req.query.segment === "string" ? req.query.segment.trim().toLowerCase() : "";
+  const segment: "active" | "past" | "" =
+    segmentRaw === "active" || segmentRaw === "past" ? segmentRaw : "";
 
   const page = Math.max(1, Number.parseInt(String(req.query.page ?? "1"), 10) || 1);
   const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit ?? "25"), 10) || 25));
@@ -213,6 +216,15 @@ export const handleOrdersHistoryGet = (req: Request, res: Response): void => {
     params.push(...statusFilters);
   }
 
+  // Sprint 28b — split active vs past so the History view can present two tables.
+  // Active = the order is still progressing (no bill, not cancelled).
+  // Past   = the order is finalized (BILLED or CANCELLED).
+  if (segment === "active") {
+    whereParts.push(`${effectiveStatusCase} IN ('PENDING', 'IN_PROCESS', 'COMPLETED')`);
+  } else if (segment === "past") {
+    whereParts.push(`${effectiveStatusCase} IN ('BILLED', 'CANCELLED')`);
+  }
+
   if (searchRaw.length > 0) {
     const term = `%${searchRaw}%`;
     whereParts.push(`(
@@ -240,6 +252,8 @@ export const handleOrdersHistoryGet = (req: Request, res: Response): void => {
       o.customer_name,
       o.customer_phone,
       o.created_at,
+      o.completed_at,
+      o.cancelled_at,
       o.created_by,
       t.name AS table_name,
       creator.name AS created_by_name,
@@ -277,6 +291,9 @@ export const handleOrdersHistoryGet = (req: Request, res: Response): void => {
       customer_name: row.customer_name ?? null,
       customer_phone: row.customer_phone ?? null,
       created_at: row.created_at,
+      completed_at: row.completed_at ?? null,
+      cancelled_at: row.cancelled_at ?? null,
+      billed_at: row.billed_at ?? null,
       created_by: row.created_by,
       created_by_name: row.created_by_name ?? null,
       receipt_id: receiptId,

@@ -6,6 +6,8 @@ import {
   customers,
   floors,
   ingredients,
+  mergedTableMembers,
+  mergedTables,
   orderItems,
   orders,
   outletConfig,
@@ -222,6 +224,16 @@ dashboardRouter.get("/summary", (req, res) => {
         )
       )
       .all();
+    // Sprint 26 — pull active merge group membership so the live grid can tint
+    // merged tables with the soft-violet treatment (Part 10 of the spec).
+    const mergedMemberRows = db
+      .select({ tableId: mergedTableMembers.tableId })
+      .from(mergedTableMembers)
+      .innerJoin(mergedTables, eq(mergedTableMembers.mergeId, mergedTables.id))
+      .where(and(eq(mergedTables.isActive, 1), eq(mergedTables.branchId, activeBranch.id)))
+      .all();
+    const mergedTableIds = new Set<number>(mergedMemberRows.map((r) => r.tableId));
+
     const tableStatuses = db
       .select()
       .from(restaurantTables)
@@ -244,6 +256,7 @@ dashboardRouter.get("/summary", (req, res) => {
           floor_name: t.floors?.name ?? "Unassigned",
           status,
           occupied_since: oldest ?? null,
+          is_merged: mergedTableIds.has(t.restaurant_tables.id),
         };
       });
 

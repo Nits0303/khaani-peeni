@@ -40,6 +40,8 @@ const DEFAULT_ROLE_SEED = [
       "CAN_MANAGE_TABLES",
       "CAN_MANAGE_NOTICES",
       "CAN_VIEW_AUDIT_LOGS",
+      "CAN_MERGE_TABLES",
+      "CAN_MANAGE_KITCHENS",
     ],
   },
   {
@@ -60,7 +62,7 @@ const DEFAULT_ROLE_SEED = [
   {
     name: "Waiter",
     roleKey: "WAITER",
-    permissions: ["ACCESS_ORDERS", "CAN_CREATE_ORDER", "CAN_EDIT_ORDER", "CAN_MARK_ORDER_COMPLETED", "CAN_SEND_KOT"],
+    permissions: ["ACCESS_ORDERS", "CAN_CREATE_ORDER", "CAN_EDIT_ORDER", "CAN_MARK_ORDER_COMPLETED", "CAN_SEND_KOT", "CAN_MERGE_TABLES"],
   },
   { name: "Kitchen Staff", roleKey: "KITCHEN_STAFF", permissions: ["ACCESS_ORDERS", "CAN_LOG_WASTAGE"] },
   {
@@ -85,6 +87,8 @@ const DEFAULT_ROLE_SEED = [
       "CAN_MANAGE_TABLES",
       "CAN_MANAGE_NOTICES",
       "CAN_VIEW_AUDIT_LOGS",
+      "CAN_MERGE_TABLES",
+      "CAN_MANAGE_KITCHENS",
     ],
   },
 ] as const;

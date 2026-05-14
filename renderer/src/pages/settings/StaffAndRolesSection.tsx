@@ -50,9 +50,18 @@ interface StaffMember {
   isActive: number;
   pin: string | null;
   shift?: string | null;
+  /** Sprint 28 — for Kitchen Staff, the kitchen they are assigned to. */
+  kitchenId?: number | null;
+  kitchenName?: string | null;
   createdAt: string;
   updatedAt: string;
   today_attendance?: TodayAttendance | null;
+}
+
+interface KitchenLite {
+  id: number;
+  name: string;
+  is_active: boolean;
 }
 
 interface RoleRow {
@@ -203,6 +212,9 @@ export const StaffAndRolesSection = (): JSX.Element => {
   const [formPw2, setFormPw2] = useState("");
   const [formRoleId, setFormRoleId] = useState<string>("");
   const [formPin, setFormPin] = useState("");
+  // Sprint 28 — kitchen assignment for Kitchen Staff role only.
+  const [formKitchenId, setFormKitchenId] = useState<string>("");
+  const [kitchens, setKitchens] = useState<KitchenLite[]>([]);
   const [showPw, setShowPw] = useState(false);
   const [showPw2, setShowPw2] = useState(false);
   const [userCheck, setUserCheck] = useState<"idle" | "loading" | "ok" | "taken">("idle");
@@ -295,6 +307,29 @@ export const StaffAndRolesSection = (): JSX.Element => {
       setLoadingStaff(false);
     }
   }, [token, showError]);
+
+  const loadKitchens = useCallback(async (): Promise<void> => {
+    if (!token) {
+      return;
+    }
+    try {
+      const data = await apiGet<{ kitchens: KitchenLite[] }>("/api/kitchens?active_only=1", token);
+      setKitchens(data.kitchens);
+    } catch {
+      // Best-effort — staff editor still works without the kitchen list; we just
+      // hide the kitchen selector.
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void loadKitchens();
+  }, [loadKitchens]);
+
+  useEffect(() => {
+    return subscribeRealtimeEvent("KITCHEN_UPDATED", () => {
+      void loadKitchens();
+    });
+  }, [loadKitchens]);
 
   const loadRoles = useCallback(async (): Promise<void> => {
     if (!token) {
@@ -467,6 +502,7 @@ export const StaffAndRolesSection = (): JSX.Element => {
     setFormPw2("");
     setFormRoleId("");
     setFormPin("");
+    setFormKitchenId("");
     setUserCheck("idle");
     setAddOpen(true);
   };
@@ -477,9 +513,22 @@ export const StaffAndRolesSection = (): JSX.Element => {
     setFormUser(s.username);
     setFormRoleId(String(s.roleId));
     setFormPin(s.pin ?? "");
+    setFormKitchenId(s.kitchenId != null ? String(s.kitchenId) : "");
     setUserCheck("idle");
     setEditStaff(s);
   };
+
+  // Resolve the currently-selected role's roleKey so the form knows whether to
+  // show the kitchen picker.
+  const selectedRoleKey = useMemo(() => {
+    const id = Number.parseInt(formRoleId, 10);
+    if (!Number.isInteger(id)) {
+      return null;
+    }
+    return roles.find((r) => r.id === id)?.roleKey ?? null;
+  }, [formRoleId, roles]);
+
+  const showKitchenPicker = selectedRoleKey === "KITCHEN_STAFF";
 
   const pwOk =
     formPw.length >= 8 && /[a-z]/.test(formPw) && /[A-Z]/.test(formPw) && /\d/.test(formPw) && formPw === formPw2;
@@ -499,17 +548,17 @@ export const StaffAndRolesSection = (): JSX.Element => {
     }
     setSavingStaff(true);
     try {
-      const created = await apiPost<StaffMember>(
-        "/api/staff",
-        {
-          name: formName.trim(),
-          username: formUser.trim(),
-          password: formPw,
-          role_id: Number(formRoleId),
-          pin: formPin.trim() || undefined,
-        },
-        token
-      );
+      const payload: Record<string, unknown> = {
+        name: formName.trim(),
+        username: formUser.trim(),
+        password: formPw,
+        role_id: Number(formRoleId),
+        pin: formPin.trim() || undefined,
+      };
+      if (showKitchenPicker && formKitchenId) {
+        payload.kitchen_id = Number.parseInt(formKitchenId, 10);
+      }
+      const created = await apiPost<StaffMember>("/api/staff", payload, token);
       setStaff((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
       showSuccess("Staff member created successfully.");
       setAddOpen(false);
@@ -539,14 +588,18 @@ export const StaffAndRolesSection = (): JSX.Element => {
     }
     setSavingStaff(true);
     try {
+      const payload: Record<string, unknown> = {
+        name: formName.trim(),
+        username: formUser.trim(),
+        role_id: Number(formRoleId),
+        pin: formPin.trim() === "" ? null : formPin.trim(),
+      };
+      if (showKitchenPicker) {
+        payload.kitchen_id = formKitchenId ? Number.parseInt(formKitchenId, 10) : null;
+      }
       const updated = await apiPut<StaffMember>(
         `/api/staff/${editStaff.id}`,
-        {
-          name: formName.trim(),
-          username: formUser.trim(),
-          role_id: Number(formRoleId),
-          pin: formPin.trim() === "" ? null : formPin.trim(),
-        },
+        payload,
         token
       );
       setStaff((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
@@ -1332,6 +1385,14 @@ export const StaffAndRolesSection = (): JSX.Element => {
                       <Label className="text-fg-muted">Branch</Label>
                       <p className="text-fg-white">{branchName ?? "—"}</p>
                     </div>
+                    {staffDetail.roleKey === "KITCHEN_STAFF" ? (
+                      <div>
+                        <Label className="text-fg-muted">Assigned Kitchen</Label>
+                        <p className={staffDetail.kitchenName ? "text-fg-white" : "text-fg-muted"}>
+                          {staffDetail.kitchenName ?? "Unassigned"}
+                        </p>
+                      </div>
+                    ) : null}
                     <div>
                       <Label className="text-fg-muted">Shift</Label>
                       {detailEditMode ? (
@@ -1960,6 +2021,27 @@ export const StaffAndRolesSection = (): JSX.Element => {
                   ))}
                 </select>
               </div>
+              {showKitchenPicker ? (
+                <div className="space-y-1.5">
+                  <Label className="text-fg-white">Assigned Kitchen</Label>
+                  <select
+                    className="w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-fg-white"
+                    value={formKitchenId}
+                    onChange={(e) => setFormKitchenId(e.target.value)}
+                  >
+                    <option value="">Unassigned</option>
+                    {kitchens.map((k) => (
+                      <option key={k.id} value={String(k.id)}>
+                        {k.name}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-fg-muted">
+                    Kitchen Staff only see KOTs routed to their kitchen. Unassigned staff see the empty state on the
+                    Kitchen Display screen.
+                  </p>
+                </div>
+              ) : null}
               <TextInput
                 id="as-pin"
                 label="PIN"
@@ -2034,6 +2116,23 @@ export const StaffAndRolesSection = (): JSX.Element => {
                   ))}
                 </select>
               </div>
+              {showKitchenPicker ? (
+                <div className="space-y-1.5">
+                  <Label className="text-fg-white">Assigned Kitchen</Label>
+                  <select
+                    className="w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-fg-white"
+                    value={formKitchenId}
+                    onChange={(e) => setFormKitchenId(e.target.value)}
+                  >
+                    <option value="">Unassigned</option>
+                    {kitchens.map((k) => (
+                      <option key={k.id} value={String(k.id)}>
+                        {k.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
               <TextInput
                 id="es-pin"
                 label="PIN"

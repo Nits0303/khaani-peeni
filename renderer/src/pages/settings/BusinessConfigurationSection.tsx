@@ -3,6 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { ConfirmationModal } from "@renderer/components/modals/ConfirmationModal";
 import { NumberInput } from "@renderer/components/forms/NumberInput";
 import { SettingsSectionShell } from "@renderer/pages/settings/SettingsSectionShell";
+import { KitchenManagementSection } from "@renderer/pages/settings/KitchenManagementSection";
 import { Label } from "@renderer/components/ui/label";
 import { apiGet, apiPut } from "@renderer/lib/api";
 import { OUTLET_TYPE_OPTIONS } from "@renderer/lib/outlet-options";
@@ -225,6 +226,8 @@ export const BusinessConfigurationSection = (): JSX.Element => {
           </Button>
         </div>
       )}
+
+      <KitchenManagementSection />
 
       <ConfirmationModal
         open={typeModalOpen}

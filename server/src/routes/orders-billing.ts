@@ -19,6 +19,8 @@ import {
   loyaltyDealItems,
   loyaltyDeals,
   loyaltyTransactions,
+  mergedTableMembers,
+  mergedTables,
   orderItemModifiers,
   orderItems,
   orders,
@@ -33,7 +35,8 @@ import { sendError, sendSuccess } from "../lib/api-response";
 import { checkCouponDatesInOutlet } from "../lib/coupon-dates";
 import { outletLocalDateString } from "../lib/outlet-time";
 import { computePromoDiscountPaise, evaluateActivePromos } from "../lib/promo-evaluator";
-import { emitReceiptGenerated } from "../lib/order-events";
+import { emitReceiptGenerated, emitTablesUnmerged } from "../lib/order-events";
+import { insertAuditLog } from "../lib/audit-log";
 import {
   isValidOrderPhone,
   normalizeOrderPhone,
@@ -696,6 +699,58 @@ export const registerOrdersBillingRoutes = (router: Router): void => {
         total_amount: result.receipt.totalAmount,
         branch_id: result.orderRow.branchId,
       });
+
+      // Sprint 26 — auto-unmerge: if this billed order was the shared order for a merge
+      // group, dissolve the group now so every member table is released back to "available".
+      // Best-effort and outside the billing transaction — failure here must not roll back
+      // the receipt that has already been committed.
+      try {
+        const dbX = getDb();
+        const activeMerge = dbX
+          .select()
+          .from(mergedTables)
+          .where(and(eq(mergedTables.orderId, orderId), eq(mergedTables.isActive, 1)))
+          .get();
+        if (activeMerge) {
+          const memberRows = dbX
+            .select({ tableId: mergedTableMembers.tableId })
+            .from(mergedTableMembers)
+            .where(eq(mergedTableMembers.mergeId, activeMerge.id))
+            .all();
+          const affectedTableIds = memberRows.map((m) => m.tableId);
+          dbX
+            .delete(mergedTableMembers)
+            .where(eq(mergedTableMembers.mergeId, activeMerge.id))
+            .run();
+          dbX
+            .update(mergedTables)
+            .set({ isActive: 0 })
+            .where(eq(mergedTables.id, activeMerge.id))
+            .run();
+          insertAuditLog({
+            userId,
+            branchId: result.orderRow.branchId ?? null,
+            action: "TABLES_AUTO_UNMERGED",
+            entityType: "merge",
+            entityId: activeMerge.id,
+            oldValue: { table_ids: affectedTableIds },
+            newValue: { trigger: "BILLING_COMPLETED", order_id: orderId, receipt_id: result.receipt.id },
+          });
+          recordSyncEventFromRequest(req, "TABLES_UNMERGED", {
+            merge_id: activeMerge.id,
+            affected_table_ids: affectedTableIds,
+            branch_id: result.orderRow.branchId,
+            trigger: "BILLING_COMPLETED",
+          });
+          emitTablesUnmerged({
+            merge_id: activeMerge.id,
+            affected_table_ids: affectedTableIds,
+            branch_id: result.orderRow.branchId,
+          });
+        }
+      } catch (autoUnmergeErr) {
+        console.error("[orders/bill] auto-unmerge failed", autoUnmergeErr);
+      }
 
       // Sprint 24 (revision) — per-customer realtime point updates. Drives the customer
       // detail view's live balance. Best-effort; failure here doesn't roll back the bill.

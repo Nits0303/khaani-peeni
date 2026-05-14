@@ -24,7 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { ConfirmationModal } from "@renderer/components/modals/ConfirmationModal";
-import { IngredientMappingModal } from "@renderer/components/menu/IngredientMappingModal";
+import { IngredientMappingModal, type DraftRecipeIngredientLine } from "@renderer/components/menu/IngredientMappingModal";
 import { ToggleSwitch } from "@renderer/components/forms/ToggleSwitch";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
@@ -76,6 +76,17 @@ interface MenuItemRow {
   incompleteReason: "NO_VARIANTS" | "NO_ACTIVE_VARIANTS" | null;
   variants: MenuVariant[];
   modifiers: MenuModifier[];
+  /** Sprint 28 — destination kitchen for KOTs containing this item. */
+  kitchenId?: number | null;
+}
+
+type KitchenMode = "SINGULAR" | "FLOOR_LOCKED" | "UNIVERSAL";
+
+interface KitchenSummary {
+  id: number;
+  name: string;
+  mode: KitchenMode;
+  is_active: boolean;
 }
 
 const formatMoney = (symbol: string, paise: number): string => {
@@ -180,6 +191,12 @@ type NewItemDraftLine = { key: string; name: string; price: string };
 const newDraftLineKey = (): string =>
   typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `d-${Date.now()}-${Math.random()}`;
 
+function pickDefaultVariantForRecipe(item: MenuItemRow): MenuVariant | null {
+  const list = [...item.variants].sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+  const reg = list.find((v) => v.name.trim().toLowerCase() === "regular");
+  return reg ?? list[0] ?? null;
+}
+
 function NewItemDraftCard({
   name,
   priceText,
@@ -193,6 +210,16 @@ function NewItemDraftCard({
   onCancel,
   currencySymbol,
   saving,
+  token,
+  kitchenMode,
+  branchKitchens,
+  newItemKitchenId,
+  onKitchenChange,
+  newItemRecipeIngredients,
+  onOpenRecipeConfigure,
+  kitchenRequired,
+  newItemIsTaxable,
+  onNewItemIsTaxableChange,
 }: {
   name: string;
   priceText: string;
@@ -206,6 +233,16 @@ function NewItemDraftCard({
   onCancel: () => void;
   currencySymbol: string;
   saving: boolean;
+  token: string | null;
+  kitchenMode: KitchenMode;
+  branchKitchens: KitchenSummary[];
+  newItemKitchenId: string;
+  onKitchenChange: (v: string) => void;
+  newItemRecipeIngredients: DraftRecipeIngredientLine[] | null;
+  onOpenRecipeConfigure: () => void;
+  kitchenRequired: boolean;
+  newItemIsTaxable: boolean;
+  onNewItemIsTaxableChange: (on: boolean) => void;
 }): JSX.Element {
   const patchLine = (
     list: NewItemDraftLine[],
@@ -213,13 +250,18 @@ function NewItemDraftCard({
     patch: Partial<Pick<NewItemDraftLine, "name" | "price">>
   ): NewItemDraftLine[] => list.map((row) => (row.key === key ? { ...row, ...patch } : row));
 
+  const recipeMaterialNames = (newItemRecipeIngredients ?? [])
+    .map((l) => l.name?.trim())
+    .filter((n): n is string => Boolean(n && n.length > 0));
+
+  const showKitchenRow = kitchenMode !== "SINGULAR" && branchKitchens.length > 0;
+
   return (
     <div className="rounded-lg border border-accent/35 bg-bg-card p-4 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bg-modal/60 pb-3">
         <h3 className="text-base font-semibold text-fg-white">New item</h3>
-        <span className="text-xs text-fg-muted">Name and base price are required to save</span>
       </div>
-      <div className="mt-4 space-y-4">
+      <div className="mt-4 space-y-5">
         <div>
           <Label htmlFor="new-item-name" className="text-fg-muted">
             Item name <span className="text-fg-red">*</span>
@@ -228,7 +270,7 @@ function NewItemDraftCard({
             id="new-item-name"
             value={name}
             autoFocus
-            placeholder="e.g. Masala Dosa"
+            placeholder="Item name"
             className="mt-1"
             onChange={(e) => onNameChange(e.target.value)}
             onKeyDown={(e) => {
@@ -238,40 +280,82 @@ function NewItemDraftCard({
             }}
           />
         </div>
-        <div>
-          <Label htmlFor="new-item-price" className="text-fg-muted">
-            Base price ({currencySymbol}) <span className="text-fg-red">*</span>
-          </Label>
-          <Input
-            id="new-item-price"
-            type="number"
-            inputMode="decimal"
-            min={0}
-            step="any"
-            placeholder="0"
-            value={priceText}
-            className="mt-1 max-w-xs"
-            onChange={(e) => onPriceChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                onSave();
-              }
-              if (e.key === "Escape") {
-                onCancel();
-              }
-            }}
-          />
-          <p className="mt-1 text-xs text-fg-muted">
-            Creates the default variant <span className="text-fg-white">Regular</span> at this price (visible in POS). Add more variants
-            below if needed.
-          </p>
+        <div
+          className={
+            showKitchenRow
+              ? "flex flex-col gap-4 sm:flex-row sm:items-stretch sm:gap-6"
+              : "flex flex-col gap-1"
+          }
+        >
+          <div className="min-w-0 flex-1">
+            <Label htmlFor="new-item-price" className="text-fg-muted">
+              Base price ({currencySymbol}) <span className="text-fg-red">*</span>
+            </Label>
+            <Input
+              id="new-item-price"
+              type="number"
+              inputMode="decimal"
+              min={0}
+              step="any"
+              placeholder="0"
+              value={priceText}
+              className="mt-1 max-w-xs"
+              onChange={(e) => onPriceChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  onSave();
+                }
+                if (e.key === "Escape") {
+                  onCancel();
+                }
+              }}
+            />
+            <p className="mt-1 text-xs text-fg-muted">
+              Creates the default variant <span className="text-fg-white">Regular</span> at this price for POS.
+            </p>
+          </div>
+          {showKitchenRow ? (
+            <div className="min-w-0 flex-1 sm:max-w-md">
+              <Label htmlFor="new-item-kitchen" className="text-fg-yellow">
+                Kitchen
+                {kitchenRequired ? (
+                  <>
+                    {" "}
+                    <span className="text-fg-red">*</span>
+                  </>
+                ) : null}
+              </Label>
+              <select
+                id="new-item-kitchen"
+                className="mt-1 h-9 w-full rounded-md border border-bg-modal bg-bg-page px-3 text-sm text-fg-white focus:outline-none focus:ring-2 focus:ring-accent"
+                value={newItemKitchenId}
+                onChange={(e) => onKitchenChange(e.target.value)}
+              >
+                <option value="">Select a kitchen…</option>
+                {branchKitchens.map((k) => (
+                  <option key={k.id} value={String(k.id)} className={!k.is_active ? "text-fg-muted" : undefined}>
+                    {k.name}
+                    {!k.is_active ? " — Inactive" : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
         </div>
 
-        <div>
-          <h4 className="text-sm font-semibold text-fg-yellow">More variants (optional)</h4>
-          <p className="mt-1 text-xs text-fg-muted">e.g. Large, Half — each needs a name and a price greater than 0. Names must differ from &quot;Regular&quot; and from each other.</p>
-          <div className="mt-2 space-y-2">
+        <div className="border-t border-bg-modal/50 pt-4">
+          <ToggleSwitch
+            id="new-item-taxable"
+            label="Taxable item"
+            checked={newItemIsTaxable}
+            onCheckedChange={onNewItemIsTaxableChange}
+          />
+          <p className="mt-1 text-xs text-fg-muted">GST will be applied to this item at the configured rate.</p>
+        </div>
+
+        <div className="border-t border-bg-modal/50 pt-4">
+          <div className="space-y-2">
             {extraVariants.map((row) => (
               <div key={row.key} className="flex flex-wrap items-center gap-2 rounded border border-bg-modal/60 p-2">
                 <Input
@@ -313,10 +397,8 @@ function NewItemDraftCard({
           </div>
         </div>
 
-        <div>
-          <h4 className="text-sm font-semibold text-fg-yellow">Modifiers (optional)</h4>
-          <p className="mt-1 text-xs text-fg-muted">Add-ons with a price (use 0 for free). Saved together when you save the item.</p>
-          <div className="mt-2 space-y-2">
+        <div className="border-t border-bg-modal/50 pt-4">
+          <div className="space-y-2">
             {draftModifiers.map((row) => (
               <div key={row.key} className="flex flex-wrap items-center gap-2 rounded border border-bg-modal/60 p-2">
                 <Input
@@ -358,15 +440,27 @@ function NewItemDraftCard({
           </div>
         </div>
 
-        <div className="rounded-md border border-bg-modal/80 bg-bg-page/50 p-3">
-          <h4 className="text-sm font-semibold text-fg-yellow">Recipe (optional)</h4>
-          <p className="mt-1 text-xs text-fg-muted">
-            After saving, expand this item and use <span className="text-fg-white">Configure recipe</span> on a variant for kitchen-made
-            dishes. Skip for resale or imported items.
-          </p>
+        <div className="border-t border-bg-modal/50 pt-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-4">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={!token}
+              className="h-auto shrink-0 px-0 py-0 text-sm font-medium text-[#d24343cf] hover:bg-transparent hover:text-[#d24343cf] hover:underline"
+              onClick={() => onOpenRecipeConfigure()}
+            >
+              Configure recipe
+            </Button>
+            {recipeMaterialNames.length > 0 ? (
+              <p className="min-w-0 flex-1 text-xs leading-relaxed text-fg-muted">{recipeMaterialNames.join(" · ")}</p>
+            ) : (
+              <p className="min-w-0 flex-1 text-xs text-fg-muted">Optional — applies to the default variant when you save.</p>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-2 pt-2">
+        <div className="flex flex-wrap gap-2 border-t border-bg-modal/50 pt-4">
           <Button type="button" className="bg-accent text-bg-page hover:brightness-110" disabled={saving} onClick={() => onSave()}>
             {saving ? "Saving…" : "Save item"}
           </Button>
@@ -492,6 +586,10 @@ export const MenuPage = (): JSX.Element => {
   const [newItemSaving, setNewItemSaving] = useState(false);
   const [newItemExtraVariants, setNewItemExtraVariants] = useState<NewItemDraftLine[]>([]);
   const [newItemDraftModifiers, setNewItemDraftModifiers] = useState<NewItemDraftLine[]>([]);
+  const [newItemKitchenId, setNewItemKitchenId] = useState<string>("");
+  const [newItemRecipeModalOpen, setNewItemRecipeModalOpen] = useState(false);
+  const [newItemRecipeIngredients, setNewItemRecipeIngredients] = useState<DraftRecipeIngredientLine[] | null>(null);
+  const [newItemIsTaxable, setNewItemIsTaxable] = useState(true);
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounced(search.trim().toLowerCase(), 300);
@@ -527,9 +625,45 @@ export const MenuPage = (): JSX.Element => {
     modifierName: string;
   } | null>(null);
   const [modifierIngredientCounts, setModifierIngredientCounts] = useState<Record<number, number>>({});
+  const [recipePreviewNonce, setRecipePreviewNonce] = useState(0);
 
   const [draftVariant, setDraftVariant] = useState<{ itemId: number; name: string; price: string } | null>(null);
   const [draftModifier, setDraftModifier] = useState<{ itemId: number; name: string; price: string } | null>(null);
+
+  // Sprint 28 — kitchen routing context for the menu editor: the branch's mode
+  // governs whether item kitchen pickers and the unassigned banner appear at all
+  // (SINGULAR mode hides both because every item resolves to the same kitchen).
+  const [kitchenMode, setKitchenMode] = useState<KitchenMode>("SINGULAR");
+  const [branchKitchens, setBranchKitchens] = useState<KitchenSummary[]>([]);
+  const activeKitchensForBulk = useMemo(() => branchKitchens.filter((k) => k.is_active), [branchKitchens]);
+  const newItemKitchenRequired = kitchenMode !== "SINGULAR" && activeKitchensForBulk.length > 0;
+  const beginAddItem = useCallback((): void => {
+    setAddingItem(true);
+    setNewItemKitchenId("");
+    setNewItemRecipeIngredients(null);
+    setNewItemRecipeModalOpen(false);
+    setNewItemIsTaxable(true);
+  }, []);
+  const [bulkKitchenOpen, setBulkKitchenOpen] = useState(false);
+  const [bulkKitchenSelection, setBulkKitchenSelection] = useState<Set<number>>(() => new Set());
+  const [bulkKitchenTarget, setBulkKitchenTarget] = useState<string>("");
+
+  const loadKitchenContext = useCallback(async (): Promise<void> => {
+    if (!token) {
+      return;
+    }
+    try {
+      const [cfg, list] = await Promise.all([
+        apiGet<{ mode: KitchenMode }>("/api/kitchens/config", token),
+        apiGet<{ kitchens: KitchenSummary[] }>("/api/kitchens", token),
+      ]);
+      setKitchenMode(cfg.mode);
+      setBranchKitchens(list.kitchens);
+    } catch {
+      // Best-effort — menu still works if kitchens API is unavailable; we just
+      // hide the kitchen pickers and warning banner.
+    }
+  }, [token]);
 
   const loadCategories = useCallback(async () => {
     if (!token) {
@@ -566,7 +700,8 @@ export const MenuPage = (): JSX.Element => {
 
   useEffect(() => {
     void loadCategories();
-  }, [loadCategories]);
+    void loadKitchenContext();
+  }, [loadCategories, loadKitchenContext]);
 
   /** Sprint 18 — MENU_CHANGED socket audit: refresh admin menu editor when another device edits menu. */
   useEffect(() => {
@@ -574,6 +709,16 @@ export const MenuPage = (): JSX.Element => {
       void loadCategories();
     });
   }, [loadCategories]);
+
+  /** Sprint 28 — refresh kitchen context when another device changes mode/list. */
+  useEffect(() => {
+    return subscribeRealtimeEvent("KITCHEN_UPDATED", () => {
+      void loadKitchenContext();
+      if (selectedCategoryId !== null) {
+        void loadItems(selectedCategoryId);
+      }
+    });
+  }, [loadKitchenContext, loadItems, selectedCategoryId]);
 
   useEffect(() => {
     if (categories.length === 0) {
@@ -602,6 +747,10 @@ export const MenuPage = (): JSX.Element => {
     setNewItemPrice("");
     setNewItemExtraVariants([]);
     setNewItemDraftModifiers([]);
+    setNewItemKitchenId("");
+    setNewItemRecipeIngredients(null);
+    setNewItemRecipeModalOpen(false);
+    setNewItemIsTaxable(true);
   }, [selectedCategoryId]);
 
   const selectedCategory = useMemo(
@@ -723,6 +872,10 @@ export const MenuPage = (): JSX.Element => {
     setNewItemPrice("");
     setNewItemExtraVariants([]);
     setNewItemDraftModifiers([]);
+    setNewItemKitchenId("");
+    setNewItemRecipeIngredients(null);
+    setNewItemRecipeModalOpen(false);
+    setNewItemIsTaxable(true);
   }, []);
 
   const submitNewItem = async (): Promise<void> => {
@@ -782,22 +935,49 @@ export const MenuPage = (): JSX.Element => {
       modsParsed.push({ name: mn, pricePaise: Math.round(p * 100) });
     }
 
+    if (newItemKitchenRequired && !newItemKitchenId) {
+      addToast("error", "Select a kitchen for this item.");
+      return;
+    }
+
     setNewItemSaving(true);
     let createdItemId: number | null = null;
     try {
       const created = await apiPost<MenuItemRow>(
         "/api/menu/items",
-        { category_id: selectedCategoryId, name: n, price: Math.round(priceNum * 100) },
+        {
+          category_id: selectedCategoryId,
+          name: n,
+          price: Math.round(priceNum * 100),
+          is_taxable: newItemIsTaxable,
+        },
         token
       );
       const itemId = created.id;
       createdItemId = itemId;
+      const defaultVariant = pickDefaultVariantForRecipe(created);
+      const defaultVariantId = defaultVariant?.id ?? null;
+
       for (const v of extraParsed) {
         await apiPost(`/api/menu/items/${itemId}/variants`, { name: v.name, price: Math.round(v.price * 100) }, token);
       }
       for (const m of modsParsed) {
         await apiPost(`/api/menu/items/${itemId}/modifiers`, { name: m.name, price: m.pricePaise }, token);
       }
+
+      if (newItemKitchenId) {
+        await apiPut(`/api/menu/items/${itemId}`, { kitchen_id: Number.parseInt(newItemKitchenId, 10) }, token);
+      }
+
+      if (newItemRecipeIngredients != null && newItemRecipeIngredients.length > 0 && defaultVariantId != null) {
+        const apiIngredients = newItemRecipeIngredients.map((row) => ({
+          ingredient_id: row.ingredient_id,
+          internal_item_id: row.internal_item_id,
+          quantity: row.quantity,
+        }));
+        await apiPut(`/api/menu/variants/${defaultVariantId}/recipe`, { ingredients: apiIngredients }, token);
+      }
+
       cancelNewItem();
       setExpandedItemId(itemId);
       await loadItems(selectedCategoryId);
@@ -812,7 +992,7 @@ export const MenuPage = (): JSX.Element => {
         cancelNewItem();
         addToast(
           "error",
-          `${msg} The item was created — expand it below to add any variants or modifiers that did not save.`
+          `${msg} The item was created — expand it below to finish kitchen assignment, recipe, or any variants or modifiers that did not save.`
         );
       } else {
         addToast("error", msg);
@@ -1295,6 +1475,18 @@ export const MenuPage = (): JSX.Element => {
                       >
                         Bulk Price Update
                       </DropdownMenuPrimitive.Item>
+                      {kitchenMode !== "SINGULAR" && activeKitchensForBulk.length > 0 ? (
+                        <DropdownMenuPrimitive.Item
+                          className="cursor-pointer rounded px-2 py-2 text-sm outline-none hover:bg-bg-card"
+                          onSelect={() => {
+                            setBulkKitchenOpen(true);
+                            setBulkKitchenSelection(new Set(items.map((i) => i.id)));
+                            setBulkKitchenTarget("");
+                          }}
+                        >
+                          Bulk Kitchen Assignment
+                        </DropdownMenuPrimitive.Item>
+                      ) : null}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 ) : null}
@@ -1338,13 +1530,40 @@ export const MenuPage = (): JSX.Element => {
               </div>
             ) : null}
 
+            {kitchenMode !== "SINGULAR" && branchKitchens.length > 0 ? (
+              (() => {
+                const unassigned = items.filter((i) => i.isActive && (i.kitchenId == null || i.kitchenId === 0));
+                if (unassigned.length === 0) {
+                  return null;
+                }
+                return (
+                  <div className="border-b border-fg-yellow/30 bg-fg-yellow/10 px-4 py-2 text-sm text-fg-yellow">
+                    <span className="font-semibold">{unassigned.length}</span>{" "}
+                    item{unassigned.length === 1 ? "" : "s"} in this category have no kitchen assigned. KOTs containing them will be rejected — assign each item below or use{" "}
+                    <button
+                      type="button"
+                      className="underline hover:opacity-80"
+                      onClick={() => {
+                        setBulkKitchenOpen(true);
+                        setBulkKitchenSelection(new Set(unassigned.map((u) => u.id)));
+                        setBulkKitchenTarget("");
+                      }}
+                    >
+                      Bulk Kitchen Assignment
+                    </button>
+                    .
+                  </div>
+                );
+              })()
+            ) : null}
+
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
               {loadingItems ? (
                 <p className="text-fg-muted">Loading items…</p>
               ) : items.length === 0 && !addingItem ? (
                 <div className="flex flex-col items-center gap-4 py-12 text-center">
                   <p className="text-fg-muted">No items in this category. Add your first item.</p>
-                  <Button type="button" className="bg-accent text-bg-page hover:brightness-110" onClick={() => setAddingItem(true)}>
+                  <Button type="button" className="bg-accent text-bg-page hover:brightness-110" onClick={beginAddItem}>
                     Add Item
                   </Button>
                 </div>
@@ -1364,6 +1583,16 @@ export const MenuPage = (): JSX.Element => {
                       onCancel={cancelNewItem}
                       currencySymbol={currencySymbol}
                       saving={newItemSaving}
+                      token={token}
+                      kitchenMode={kitchenMode}
+                      branchKitchens={branchKitchens}
+                      newItemKitchenId={newItemKitchenId}
+                      onKitchenChange={setNewItemKitchenId}
+                      newItemRecipeIngredients={newItemRecipeIngredients}
+                      onOpenRecipeConfigure={() => setNewItemRecipeModalOpen(true)}
+                      kitchenRequired={newItemKitchenRequired}
+                      newItemIsTaxable={newItemIsTaxable}
+                      onNewItemIsTaxableChange={setNewItemIsTaxable}
                     />
                   ) : null}
                   {filteredItems.length === 0 && items.length > 0 ? (
@@ -1413,6 +1642,9 @@ export const MenuPage = (): JSX.Element => {
                         modifierIngredientCounts={modifierIngredientCounts}
                         incompleteTooltip={incompleteTooltip(it.incompleteReason)}
                         variantSummary={variantSummary(it)}
+                        kitchenMode={kitchenMode}
+                        branchKitchens={branchKitchens}
+                        recipePreviewNonce={recipePreviewNonce}
                       />
                     ))
                   )}
@@ -1422,7 +1654,7 @@ export const MenuPage = (): JSX.Element => {
 
             {items.length > 0 && !addingItem ? (
               <div className="border-t border-bg-modal p-4">
-                <Button type="button" className="bg-accent text-bg-page hover:brightness-110" onClick={() => setAddingItem(true)}>
+                <Button type="button" className="bg-accent text-bg-page hover:brightness-110" onClick={beginAddItem}>
                   Add Item
                 </Button>
               </div>
@@ -1430,6 +1662,98 @@ export const MenuPage = (): JSX.Element => {
           </>
         )}
       </section>
+
+      {bulkKitchenOpen ? (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-bg-modal/60 p-4">
+          <div className="w-full max-w-lg rounded-lg border border-bg-modal bg-bg-card p-6 shadow-xl">
+            <h3 className="text-lg font-semibold text-fg-white">Bulk Kitchen Assignment</h3>
+            <p className="mt-1 text-xs text-fg-muted">
+              Reassign the selected items to a single kitchen. Selecting many at once is helpful when switching modes.
+            </p>
+            <div className="mt-4 space-y-3">
+              <div>
+                <Label className="text-fg-muted">Target kitchen</Label>
+                <select
+                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm text-fg-white"
+                  value={bulkKitchenTarget}
+                  onChange={(e) => setBulkKitchenTarget(e.target.value)}
+                >
+                  <option value="" disabled>
+                    Select a kitchen…
+                  </option>
+                  {activeKitchensForBulk.map((k) => (
+                    <option key={k.id} value={k.id}>
+                      {k.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="max-h-48 space-y-2 overflow-y-auto rounded border border-bg-modal p-2">
+                {items.map((it) => (
+                  <label key={it.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={bulkKitchenSelection.has(it.id)}
+                      onChange={() => {
+                        setBulkKitchenSelection((prev) => {
+                          const n = new Set(prev);
+                          if (n.has(it.id)) {
+                            n.delete(it.id);
+                          } else {
+                            n.add(it.id);
+                          }
+                          return n;
+                        });
+                      }}
+                    />
+                    <span>
+                      {it.name}
+                      {it.kitchenId == null ? (
+                        <span className="ml-1 rounded bg-fg-yellow/15 px-1 text-[10px] text-fg-yellow">unassigned</span>
+                      ) : null}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="mt-6 flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setBulkKitchenOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={!bulkKitchenTarget || bulkKitchenSelection.size === 0}
+                onClick={async () => {
+                  if (!token || !bulkKitchenTarget || bulkKitchenSelection.size === 0) {
+                    return;
+                  }
+                  try {
+                    await apiPut(
+                      "/api/menu/items/bulk-kitchen",
+                      {
+                        item_ids: [...bulkKitchenSelection],
+                        kitchen_id: Number.parseInt(bulkKitchenTarget, 10),
+                      },
+                      token
+                    );
+                    addToast("success", "Items reassigned.");
+                    setBulkKitchenOpen(false);
+                    setBulkKitchenSelection(new Set());
+                    setBulkKitchenTarget("");
+                    if (selectedCategoryId !== null) {
+                      await loadItems(selectedCategoryId);
+                    }
+                  } catch (e) {
+                    addToast("error", getApiErrorMessage(e, "Bulk assignment failed."));
+                  }
+                }}
+              >
+                Assign
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {bulkPriceOpen ? (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-bg-modal/60 p-4">
@@ -1523,7 +1847,25 @@ export const MenuPage = (): JSX.Element => {
             if (variantId != null && typeof hasRecipe === "boolean") {
               patchVariantInList(variantId, { hasRecipe });
             }
+            setRecipePreviewNonce((n) => n + 1);
           }}
+        />
+      ) : null}
+      {newItemRecipeModalOpen ? (
+        <IngredientMappingModal
+          open
+          draftVariantRecipe
+          mode="variant_recipe"
+          token={token}
+          itemName={newItemName.trim() || "New item"}
+          secondaryName="Regular"
+          initialDraftRecipe={newItemRecipeIngredients}
+          onDraftRecipeSave={(ingredients) => {
+            setNewItemRecipeIngredients(ingredients);
+            setNewItemRecipeModalOpen(false);
+          }}
+          onClose={() => setNewItemRecipeModalOpen(false)}
+          onSaved={() => {}}
         />
       ) : null}
       {modifierModal ? (
@@ -1572,6 +1914,10 @@ interface ItemCardProps {
   modifierIngredientCounts: Record<number, number>;
   incompleteTooltip: string;
   variantSummary: string;
+  kitchenMode: KitchenMode;
+  branchKitchens: KitchenSummary[];
+  /** Increment after saving a variant recipe so cards refetch ingredient name previews. */
+  recipePreviewNonce: number;
 }
 
 function ItemCard({
@@ -1597,6 +1943,9 @@ function ItemCard({
   modifierIngredientCounts,
   incompleteTooltip,
   variantSummary,
+  kitchenMode,
+  branchKitchens,
+  recipePreviewNonce,
 }: ItemCardProps): JSX.Element {
   const [taxSaving, setTaxSaving] = useState(false);
   const [taxSaved, setTaxSaved] = useState(false);
@@ -1608,6 +1957,53 @@ function ItemCard({
     destructive?: boolean;
     onConfirm: () => void | Promise<void>;
   } | null>(null);
+
+  const [variantRecipeNames, setVariantRecipeNames] = useState<Record<number, string[]>>({});
+  const variantRecipeKey = useMemo(
+    () => item.variants.map((v) => `${v.id}:${v.hasRecipe ? 1 : 0}`).join("|"),
+    [item.variants]
+  );
+
+  useEffect(() => {
+    if (!expanded || !token) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const withRecipe = item.variants.filter((v) => v.hasRecipe);
+      if (withRecipe.length === 0) {
+        if (!cancelled) {
+          setVariantRecipeNames({});
+        }
+        return;
+      }
+      const results = await Promise.all(
+        withRecipe.map(async (v) => {
+          try {
+            const data = await apiGet<{ recipe: { name: string }[] }>(`/api/menu/variants/${v.id}/recipe`, token);
+            const names = (data.recipe ?? []).map((r) => r.name?.trim()).filter((n): n is string => Boolean(n));
+            return [v.id, names] as const;
+          } catch {
+            return [v.id, []] as const;
+          }
+        })
+      );
+      if (cancelled) {
+        return;
+      }
+      const next: Record<number, string[]> = {};
+      for (const [id, names] of results) {
+        next[id] = [...names];
+      }
+      setVariantRecipeNames(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [expanded, item.id, token, variantRecipeKey, recipePreviewNonce]);
+
+  const showKitchenHeaderRow = kitchenMode !== "SINGULAR" && branchKitchens.length > 0;
+  const headerKitchen = branchKitchens.find((kk) => kk.id === item.kitchenId);
 
   const moveVariant = async (v: MenuVariant, dir: -1 | 1): Promise<void> => {
     const list = [...item.variants].sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
@@ -1784,18 +2180,68 @@ function ItemCard({
             />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-fg-white">{item.name}</span>
-              {item.incomplete ? (
-                <span className="group relative inline-flex">
-                  <AlertTriangle className="h-4 w-4 text-orange-400" aria-hidden />
-                  <span className="pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden w-56 rounded bg-bg-modal px-2 py-1 text-xs text-fg-white shadow group-hover:block">
-                    {incompleteTooltip}
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="truncate font-bold text-fg-white">{item.name}</span>
+                {item.incomplete ? (
+                  <span className="group relative inline-flex shrink-0">
+                    <AlertTriangle className="h-4 w-4 text-orange-400" aria-hidden />
+                    <span className="pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden w-56 rounded bg-bg-modal px-2 py-1 text-xs text-fg-white shadow group-hover:block">
+                      {incompleteTooltip}
+                    </span>
                   </span>
-                </span>
+                ) : null}
+              </div>
+              {showKitchenHeaderRow ? (
+                <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  <Label htmlFor={`item-kitchen-${item.id}`} className="sr-only">
+                    Kitchen
+                  </Label>
+                  <select
+                    id={`item-kitchen-${item.id}`}
+                    title="Kitchen"
+                    className="h-8 max-w-[10.5rem] rounded-md border border-bg-modal bg-bg-page px-2 text-xs text-fg-white focus:outline-none focus:ring-2 focus:ring-accent sm:max-w-[12rem] sm:text-sm"
+                    value={item.kitchenId != null ? String(item.kitchenId) : ""}
+                    onChange={async (e) => {
+                      const v = e.target.value;
+                      const nextId = v === "" ? null : Number.parseInt(v, 10);
+                      if (nextId === null) {
+                        addToast(
+                          "warning",
+                          "Items cannot be cleared to no kitchen once assigned. Pick a different kitchen instead."
+                        );
+                        return;
+                      }
+                      try {
+                        await onItemPatch(item.id, { kitchen_id: nextId });
+                        addToast("success", "Kitchen updated.");
+                      } catch (err) {
+                        addToast("error", getApiErrorMessage(err, "Could not update kitchen."));
+                      }
+                    }}
+                  >
+                    <option value="" disabled>
+                      Kitchen…
+                    </option>
+                    {branchKitchens.map((k) => (
+                      <option key={k.id} value={k.id} className={!k.is_active ? "text-fg-muted" : undefined}>
+                        {k.name}
+                        {!k.is_active ? " — Inactive" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               ) : null}
             </div>
             <p className="mt-0.5 text-sm text-fg-muted">{variantSummary}</p>
+            {showKitchenHeaderRow && (headerKitchen && !headerKitchen.is_active) ? (
+              <p className="mt-0.5 text-[11px] leading-snug text-fg-muted">
+                This kitchen is inactive. KOTs use the fallback kitchen until it is reactivated.
+              </p>
+            ) : null}
+            {showKitchenHeaderRow && item.kitchenId == null && item.isActive ? (
+              <p className="mt-0.5 text-[11px] text-fg-yellow">Required — KOTs are rejected without an assignment.</p>
+            ) : null}
           </div>
           <Button type="button" size="icon" variant="ghost" className="shrink-0" aria-label={expanded ? "Collapse" : "Expand"} onClick={() => onExpandToggle()}>
             {expanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
@@ -1810,7 +2256,7 @@ function ItemCard({
               </p>
             ) : null}
             <div>
-              <h3 className="text-sm font-semibold text-fg-yellow">Variants</h3>
+              <h3 className="text-xs font-medium uppercase tracking-wide text-fg-muted">Variants</h3>
               {item.variants.length === 0 ? (
                 <p className="mt-2 text-sm text-fg-yellow">No variants added — not visible in POS.</p>
               ) : null}
@@ -1871,7 +2317,7 @@ function ItemCard({
                         }}
                       />
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-start sm:justify-end">
                       <ToggleSwitch
                         id={`var-${v.id}`}
                         label="Active"
@@ -1884,21 +2330,31 @@ function ItemCard({
                           }
                         }}
                       />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        className="text-xs text-accent"
-                        onClick={() => onOpenRecipeForVariant(v)}
-                      >
-                        {v.hasRecipe ? "Recipe configured" : "Configure Recipe"}
-                      </Button>
-                      <Button type="button" size="icon" variant="ghost" className="text-fg-red" onClick={() => void deleteVariant(v)}>
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:max-w-[14rem]">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="h-auto justify-start p-0 text-left text-xs text-[#d24343cf] hover:bg-transparent hover:underline"
+                          onClick={() => onOpenRecipeForVariant(v)}
+                        >
+                          Configure recipe
+                        </Button>
+                        {v.hasRecipe ? (
+                          <p className="text-xs text-fg-muted">
+                            {variantRecipeNames[v.id] === undefined
+                              ? "Loading…"
+                              : variantRecipeNames[v.id]!.length > 0
+                                ? variantRecipeNames[v.id]!.join(", ")
+                                : "—"}
+                          </p>
+                        ) : (
+                          <p className="text-xs text-fg-muted">No recipe — stock not deducted from sales.</p>
+                        )}
+                      </div>
+                      <Button type="button" size="icon" variant="ghost" className="shrink-0 text-fg-red" onClick={() => void deleteVariant(v)}>
                         <Trash2 className="h-4 w-4" />
                       </Button>
                     </div>
-                    {!v.hasRecipe ? (
-                      <p className="w-full text-xs text-fg-yellow">No recipe — stock tracking disabled</p>
-                    ) : null}
                   </div>
                 ))}
                 {draftVariant?.itemId === item.id ? (
@@ -1936,7 +2392,7 @@ function ItemCard({
             </div>
 
             <div>
-              <h3 className="text-sm font-semibold text-fg-yellow">Modifiers</h3>
+              <h3 className="text-xs font-medium uppercase tracking-wide text-fg-muted">Modifiers</h3>
               <div className="mt-3 space-y-3">
                 {item.modifiers.map((m) => (
                   <div key={m.id} className="flex flex-wrap items-start gap-2 rounded border border-bg-modal/50 p-2">

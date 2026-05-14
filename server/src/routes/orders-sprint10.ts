@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { Request, Router } from "express";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
-import { getDb } from "../db";
+import { getDb, getSqlite } from "../db";
 import {
   banquetBookings,
+  branchKitchenConfig,
   customers,
   items,
+  kitchens,
   kotBatchItems,
   kotBatches,
   loyaltyConfig,
@@ -23,11 +25,12 @@ import {
 } from "../db/schema";
 import { insertAuditLog } from "../lib/audit-log";
 import { sendError, sendSuccess } from "../lib/api-response";
+import { resolveKotTargetKitchenId } from "../lib/kitchen-routing";
 import { buildKotSocketPayload } from "../lib/kot-payload";
-import { emitItemAdded, emitKotSent } from "../lib/order-events";
+import { emitItemAdded, emitKotSent, emitOrderStatusChanged } from "../lib/order-events";
 import { checkPermission } from "../lib/permissions";
 import { recordSyncEventFromRequest } from "../lib/sync-event";
-import { emitToUser, isKotDeliveryLikelyOk } from "../socket/socket-registry";
+import { emitToAll, emitToBranch, emitToUser, isKotDeliveryLikelyOk } from "../socket/socket-registry";
 
 const getUserId = (req: Request): number | null => {
   const raw = req.auth?.sub ? Number.parseInt(req.auth.sub, 10) : NaN;
@@ -458,38 +461,59 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
       sendError(res, 404, "NOT_FOUND", "Order item not found.");
       return;
     }
-    if (!row.kotSentAt) {
-      sendError(res, 400, "NOT_SENT", "Only items already sent to the kitchen can be cancelled this way.");
-      return;
-    }
     if (row.isCancelled) {
       sendError(res, 400, "ALREADY_CANCELLED", "Item already cancelled.");
       return;
     }
+    if (row.foodReadyNotifiedAt) {
+      sendError(
+        res,
+        400,
+        "ITEM_ALREADY_COOKED",
+        "This item is already marked cooked by the kitchen and cannot be removed."
+      );
+      return;
+    }
 
     const now = new Date().toISOString();
-    const kotEventId = randomUUID();
+    const wasSentToKitchen = Boolean(row.kotSentAt);
+    const kotEventId = wasSentToKitchen ? randomUUID() : null;
 
     db.update(orderItems).set({ isCancelled: 1 }).where(eq(orderItems.id, itemId)).run();
 
-    const batchIns = db
-      .insert(kotBatches)
-      .values({
-        orderId,
-        sentBy: userId,
-        sentAt: now,
-        deliveryStatus: "SENT",
-        retryCount: 0,
-        kotEventId,
-        isCancellation: 1,
-      })
-      .returning()
-      .get();
-    if (!batchIns) {
-      sendError(res, 500, "KOT_FAILED", "Could not create cancellation batch.");
-      return;
+    let batchIns: typeof kotBatches.$inferSelect | null = null;
+    if (wasSentToKitchen) {
+      // Sprint 28 — the cancellation batch must target the same kitchen as the
+      // original KOT so the right station sees the strike-through. We look up the
+      // originating batch via kot_batch_items → kot_batches.kitchen_id.
+      const originBatch = db
+        .select({ kitchenId: kotBatches.kitchenId })
+        .from(kotBatchItems)
+        .innerJoin(kotBatches, eq(kotBatchItems.kotBatchId, kotBatches.id))
+        .where(eq(kotBatchItems.orderItemId, itemId))
+        .orderBy(asc(kotBatches.id))
+        .get();
+      const originKitchenId = originBatch?.kitchenId ?? null;
+      batchIns = db
+        .insert(kotBatches)
+        .values({
+          orderId,
+          sentBy: userId,
+          sentAt: now,
+          deliveryStatus: "SENT",
+          retryCount: 0,
+          kotEventId,
+          isCancellation: 1,
+          kitchenId: originKitchenId,
+        })
+        .returning()
+        .get();
+      if (!batchIns) {
+        sendError(res, 500, "KOT_FAILED", "Could not create cancellation batch.");
+        return;
+      }
+      db.insert(kotBatchItems).values({ kotBatchId: batchIns.id, orderItemId: itemId }).run();
     }
-    db.insert(kotBatchItems).values({ kotBatchId: batchIns.id, orderItemId: itemId }).run();
 
     insertAuditLog({
       userId,
@@ -497,36 +521,45 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
       entityType: "order_item",
       entityId: itemId,
       oldValue: { is_cancelled: 0 },
-      newValue: { is_cancelled: 1, kot_batch_id: batchIns.id },
+      newValue: { is_cancelled: 1, kot_batch_id: batchIns?.id ?? null },
     });
 
-    const payload = buildKotSocketPayload(db, batchIns.id, kotEventId, true);
-    if (payload) {
-      emitKotSent(payload);
-    }
-    const kitchenOk = isKotDeliveryLikelyOk();
-    db.update(kotBatches)
-      .set({ deliveryStatus: kitchenOk ? "DELIVERED" : "QUEUED" })
-      .where(eq(kotBatches.id, batchIns.id))
-      .run();
-    if (!kitchenOk && payload) {
-      emitToUser(userId, "KOT_DELIVERY_FAILED", {
-        ...payload,
+    if (batchIns && kotEventId) {
+      const payload = buildKotSocketPayload(db, batchIns.id, kotEventId, true);
+      if (payload) {
+        emitKotSent(payload);
+      }
+      const kitchenOk = isKotDeliveryLikelyOk();
+      db.update(kotBatches)
+        .set({ deliveryStatus: kitchenOk ? "DELIVERED" : "QUEUED" })
+        .where(eq(kotBatches.id, batchIns.id))
+        .run();
+      if (!kitchenOk && payload) {
+        emitToUser(userId, "KOT_DELIVERY_FAILED", {
+          ...payload,
+          kot_batch_id: batchIns.id,
+          message:
+            "Kitchen display unreachable. KOT is queued for retry. If urgent, contact kitchen staff directly.",
+        });
+      }
+      recordSyncEventFromRequest(req, "KOT_SENT", {
+        order_id: orderId,
         kot_batch_id: batchIns.id,
-        message:
-          "Kitchen display unreachable. KOT is queued for retry. If urgent, contact kitchen staff directly.",
+        kot_event_id: kotEventId,
+        kitchen_id: batchIns.kitchenId ?? null,
+        is_cancellation: true,
+      });
+    } else {
+      recordSyncEventFromRequest(req, "ORDER_UPDATED", {
+        order_id: orderId,
+        order_item_id: itemId,
+        is_cancelled: true,
       });
     }
-    recordSyncEventFromRequest(req, "KOT_SENT", {
-      order_id: orderId,
-      kot_batch_id: batchIns.id,
-      kot_event_id: kotEventId,
-      is_cancellation: true,
-    });
 
     console.log("[kot] cancellation P2P fallback (best-effort): logged only");
 
-    sendSuccess(res, { ok: true, kot_batch_id: batchIns.id, kot_event_id: kotEventId });
+    sendSuccess(res, { ok: true, kot_batch_id: batchIns?.id ?? null, kot_event_id: kotEventId });
   });
 
   router.post("/:id/kot", (req, res) => {
@@ -597,58 +630,244 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
       }
     }
 
+    // Sprint 28 — resolve branch routing mode. Older orders missing the config row
+    // fall back to SINGULAR so the legacy single-kitchen behaviour is preserved
+    // exactly.
+    const branchId = orderRow.branchId;
+    const cfg = db
+      .select({ mode: branchKitchenConfig.mode })
+      .from(branchKitchenConfig)
+      .where(eq(branchKitchenConfig.branchId, branchId))
+      .get();
+    type Mode = "SINGULAR" | "FLOOR_LOCKED" | "UNIVERSAL";
+    const mode: Mode = ((): Mode => {
+      const m = (cfg?.mode ?? "SINGULAR") as Mode;
+      return m === "SINGULAR" || m === "FLOOR_LOCKED" || m === "UNIVERSAL" ? m : "SINGULAR";
+    })();
+
+    const branchKitchens = db
+      .select()
+      .from(kitchens)
+      .where(and(eq(kitchens.branchId, branchId), eq(kitchens.isActive, 1)))
+      .all();
+    const allKitchens = db.select().from(kitchens).where(eq(kitchens.branchId, branchId)).all();
+    const kitchenById = new Map(allKitchens.map((k) => [k.id, k]));
+    const mainKitchenRow = allKitchens.find((k) => k.isMain === 1) ?? allKitchens[0] ?? null;
+    const mainKitchenId = mainKitchenRow?.id ?? null;
+
+    // For each order_item we send: resolve the item.kitchen_id via its variant link.
+    type ItemRouting = {
+      orderItemId: number;
+      itemName: string;
+      kitchenId: number | null;
+    };
+    const itemRoutings: ItemRouting[] = [];
+    const blockedItems: string[] = [];
+    for (const r of rows) {
+      const variant = db.select({ itemId: variants.itemId }).from(variants).where(eq(variants.id, r.variantId)).get();
+      const menuItem = variant
+        ? db.select({ id: items.id, kitchenId: items.kitchenId }).from(items).where(eq(items.id, variant.itemId)).get()
+        : null;
+      const kitchenIdForItem = menuItem?.kitchenId ?? null;
+      itemRoutings.push({
+        orderItemId: r.id,
+        itemName: r.itemNameSnapshot,
+        kitchenId: kitchenIdForItem,
+      });
+      if (mode !== "SINGULAR" && kitchenIdForItem == null) {
+        blockedItems.push(r.itemNameSnapshot);
+      }
+    }
+
+    // Step 2 — Validate no unassigned items in routed modes.
+    if (mode !== "SINGULAR" && blockedItems.length > 0) {
+      sendError(
+        res,
+        400,
+        "KITCHEN_UNASSIGNED",
+        "KOT cannot be sent. The following items have no kitchen assigned.",
+        // Include the offender list so the client can list them in the toast.
+        { unassigned_items: [...new Set(blockedItems)] }
+      );
+      return;
+    }
+
+    type ResolvedRouting = {
+      orderItemId: number;
+      itemName: string;
+      kitchenId: number | null;
+      resolvedKitchenId: number | null;
+      usedFallbackChain: boolean;
+    };
+    const resolvedRoutings: ResolvedRouting[] = [];
+    for (const r of itemRoutings) {
+      const res = resolveKotTargetKitchenId(kitchenById, r.kitchenId, mode, mainKitchenId);
+      if (res.errorCode === "INACTIVE_NO_FALLBACK") {
+        sendError(
+          res,
+          400,
+          "KITCHEN_INACTIVE_NO_FALLBACK",
+          `Item '${r.itemName}' is assigned to an inactive kitchen with no fallback. This item cannot be ordered currently.`
+        );
+        return;
+      }
+      if (res.resolvedId == null) {
+        sendError(
+          res,
+          400,
+          "KITCHEN_UNAVAILABLE",
+          `Item '${r.itemName}' is assigned to a kitchen that is no longer active. Reassign it before sending KOTs.`
+        );
+        return;
+      }
+      resolvedRoutings.push({
+        orderItemId: r.orderItemId,
+        itemName: r.itemName,
+        kitchenId: r.kitchenId,
+        resolvedKitchenId: res.resolvedId,
+        usedFallbackChain: res.usedFallbackChain,
+      });
+    }
+
+    // Step 3 — Floor validation (FLOOR_LOCKED only). Skip when routing used an inactive→fallback chain.
+    if (mode === "FLOOR_LOCKED" && orderRow.tableId != null) {
+      const tableRow = db
+        .select({ floorId: restaurantTables.floorId })
+        .from(restaurantTables)
+        .where(eq(restaurantTables.id, orderRow.tableId))
+        .get();
+      const tableFloorId = tableRow?.floorId ?? null;
+      for (const r of resolvedRoutings) {
+        if (r.usedFallbackChain) {
+          continue;
+        }
+        const k = r.resolvedKitchenId != null ? kitchenById.get(r.resolvedKitchenId) ?? null : null;
+        if (!k) {
+          sendError(
+            res,
+            400,
+            "KITCHEN_UNAVAILABLE",
+            `Item '${r.itemName}' is assigned to a kitchen that is no longer active. Reassign it before sending KOTs.`
+          );
+          return;
+        }
+        if (k.floorId == null) {
+          sendError(
+            res,
+            400,
+            "KITCHEN_FLOOR_MISSING",
+            `Kitchen '${k.name}' has no floor assigned. Please assign a floor to this kitchen in Business Configuration before sending KOTs.`
+          );
+          return;
+        }
+        if (k.floorId !== tableFloorId) {
+          sendError(
+            res,
+            400,
+            "KITCHEN_FLOOR_MISMATCH",
+            `Item '${r.itemName}' is assigned to '${k.name}' on a different floor. In Floor-Locked mode, items must be assigned to a kitchen on the same floor as the table.`
+          );
+          return;
+        }
+      }
+    }
+
+    // Step 4 — Group items by resolved kitchen id.
+    const groups = new Map<number | null, number[]>();
+    for (const r of resolvedRoutings) {
+      const key = r.resolvedKitchenId;
+      const list = groups.get(key) ?? [];
+      list.push(r.orderItemId);
+      groups.set(key, list);
+    }
+
     const kotEventId = randomUUID();
     const now = new Date().toISOString();
+    const sqlite = getSqlite();
 
-    const batchIns = db
-      .insert(kotBatches)
-      .values({
-        orderId,
-        sentBy: userId,
-        sentAt: now,
-        deliveryStatus: "SENT",
-        retryCount: 0,
-        kotEventId,
-        isCancellation: 0,
-      })
-      .returning()
-      .get();
-    if (!batchIns) {
+    type CreatedBatch = { id: number; kitchenId: number | null; itemIds: number[] };
+    const created: CreatedBatch[] = [];
+
+    try {
+      sqlite.transaction(() => {
+        for (const [kitchenId, itemIds] of groups) {
+          const batchIns = db
+            .insert(kotBatches)
+            .values({
+              branchId,
+              orderId,
+              sentBy: userId,
+              sentAt: now,
+              deliveryStatus: "SENT",
+              retryCount: 0,
+              kotEventId,
+              isCancellation: 0,
+              kitchenId: kitchenId ?? null,
+            })
+            .returning()
+            .get();
+          if (!batchIns) {
+            throw new Error("KOT_FAILED");
+          }
+          for (const oiid of itemIds) {
+            db.insert(kotBatchItems).values({ kotBatchId: batchIns.id, orderItemId: oiid }).run();
+            db.update(orderItems).set({ kotSentAt: now }).where(eq(orderItems.id, oiid)).run();
+          }
+          created.push({ id: batchIns.id, kitchenId: kitchenId ?? null, itemIds });
+        }
+      })();
+    } catch (e) {
+      console.error("[kot] failed to create routed batches:", e);
       sendError(res, 500, "KOT_FAILED", "Could not create KOT batch.");
       return;
     }
 
-    for (const oiid of uniqueIds) {
-      db.insert(kotBatchItems).values({ kotBatchId: batchIns.id, orderItemId: oiid }).run();
-      db.update(orderItems).set({ kotSentAt: now }).where(eq(orderItems.id, oiid)).run();
+    if (created.length === 0) {
+      sendError(res, 500, "KOT_FAILED", "Could not create KOT batch.");
+      return;
     }
-
-    const payload = buildKotSocketPayload(db, batchIns.id, kotEventId, false);
-    if (payload) {
-      emitKotSent(payload);
-    }
-    console.log("[kot] primary emit done; P2P fallback best-effort (logged)");
 
     const kitchenOk = isKotDeliveryLikelyOk();
-    db.update(kotBatches)
-      .set({ deliveryStatus: kitchenOk ? "DELIVERED" : "QUEUED" })
-      .where(eq(kotBatches.id, batchIns.id))
-      .run();
-    if (!kitchenOk && payload) {
-      emitToUser(userId, "KOT_DELIVERY_FAILED", {
-        ...payload,
-        kot_batch_id: batchIns.id,
-        message:
-          "Kitchen display unreachable. KOT is queued for retry. If urgent, contact kitchen staff directly.",
+    const responseBatches: {
+      kot_batch_id: number;
+      kitchen_id: number | null;
+      kitchen_name: string | null;
+      item_count: number;
+    }[] = [];
+
+    for (const cb of created) {
+      const payload = buildKotSocketPayload(db, cb.id, kotEventId, false);
+      if (payload) {
+        emitKotSent(payload);
+      }
+      db.update(kotBatches)
+        .set({ deliveryStatus: kitchenOk ? "DELIVERED" : "QUEUED" })
+        .where(eq(kotBatches.id, cb.id))
+        .run();
+      if (!kitchenOk && payload) {
+        emitToUser(userId, "KOT_DELIVERY_FAILED", {
+          ...payload,
+          kot_batch_id: cb.id,
+          message:
+            "Kitchen display unreachable. KOT is queued for retry. If urgent, contact kitchen staff directly.",
+        });
+      }
+      recordSyncEventFromRequest(req, "KOT_SENT", {
+        order_id: orderId,
+        kot_batch_id: cb.id,
+        kot_event_id: kotEventId,
+        kitchen_id: cb.kitchenId,
+        is_cancellation: false,
+      });
+      const k = cb.kitchenId != null ? kitchenById.get(cb.kitchenId) ?? null : null;
+      responseBatches.push({
+        kot_batch_id: cb.id,
+        kitchen_id: cb.kitchenId,
+        kitchen_name: k?.name ?? null,
+        item_count: cb.itemIds.length,
       });
     }
-
-    recordSyncEventFromRequest(req, "KOT_SENT", {
-      order_id: orderId,
-      kot_batch_id: batchIns.id,
-      kot_event_id: kotEventId,
-      is_cancellation: false,
-    });
+    console.log("[kot] primary emit done; P2P fallback best-effort (logged)");
 
     insertAuditLog({
       userId,
@@ -656,13 +875,22 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
       entityType: "order",
       entityId: orderId,
       oldValue: null,
-      newValue: { kot_batch_id: batchIns.id, order_item_ids: uniqueIds },
+      newValue: {
+        order_item_ids: uniqueIds,
+        kot_batches: responseBatches.map((b) => ({ id: b.kot_batch_id, kitchen_id: b.kitchen_id })),
+      },
     });
 
+    // Backwards-compatible response: keep `kot_batch_id` + `payload` populated with
+    // the first created batch so legacy callers continue working, but also surface
+    // the full list under `kot_batches` for Sprint 28 multi-kitchen callers.
+    const firstId = created[0]!.id;
+    const firstPayload = buildKotSocketPayload(db, firstId, kotEventId, false);
     sendSuccess(res, {
-      kot_batch_id: batchIns.id,
+      kot_batch_id: firstId,
       kot_event_id: kotEventId,
-      payload,
+      payload: firstPayload,
+      kot_batches: responseBatches,
     });
   });
 
@@ -1072,5 +1300,152 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
       console.error("[orders/promo remove]", e);
       sendError(res, 500, "TRANSACTION_FAILED", "Could not remove promo.");
     }
+  });
+
+  /**
+   * Sprint 27 follow-up — mark a single KOT batch as "in process" on the kitchen
+   * display. Each card is now controlled independently: setting one batch in
+   * process does NOT cascade to other batches on the same order, and a new KOT
+   * sent to an already-IN_PROCESS order arrives as a fresh queued batch (not
+   * auto-marked in process).
+   *
+   * On the very first batch for the order, we also bump `orders.status` from
+   * PENDING → IN_PROCESS so the rest of the app (Orders panel, History, etc.)
+   * still reflects "work has begun". Subsequent batches don't re-bump.
+   */
+  router.post("/:orderId/kot-batches/:batchId/in-process", (req, res) => {
+    if (!checkPermission(req, res, "ACCESS_ORDERS")) {
+      return;
+    }
+    const orderId = Number.parseInt(req.params.orderId, 10);
+    const batchId = Number.parseInt(req.params.batchId, 10);
+    if (!Number.isInteger(orderId) || !Number.isInteger(batchId)) {
+      sendError(res, 400, "INVALID_ID", "Invalid order or batch id.");
+      return;
+    }
+    const userId = getUserId(req);
+    if (userId === null) {
+      sendError(res, 401, "AUTH_REQUIRED", "Invalid session.");
+      return;
+    }
+
+    const db = getDb();
+    const batch = db.select().from(kotBatches).where(eq(kotBatches.id, batchId)).get();
+    if (!batch || batch.orderId !== orderId) {
+      sendError(res, 404, "NOT_FOUND", "KOT batch not found on this order.");
+      return;
+    }
+    const orderRow = db.select().from(orders).where(eq(orders.id, orderId)).get();
+    if (!orderRow) {
+      sendError(res, 404, "NOT_FOUND", "Order not found.");
+      return;
+    }
+    if (orderRow.status === "CANCELLED" || orderRow.status === "BILLED") {
+      sendError(res, 400, "ORDER_LOCKED", "Order is no longer editable.");
+      return;
+    }
+    if (batch.isCancellation === 1) {
+      sendError(res, 400, "BATCH_IS_CANCELLATION", "Cancellation batches don't need to be started.");
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const alreadyStarted = Boolean(batch.kitchenStartedAt);
+    if (!alreadyStarted) {
+      db.update(kotBatches)
+        .set({ kitchenStartedAt: now })
+        .where(eq(kotBatches.id, batchId))
+        .run();
+    }
+
+    // First batch on a PENDING order also bumps the order's overall status so
+    // POS / Orders surfaces show "In process". Subsequent batches don't re-bump.
+    const prevOrderStatus = orderRow.status;
+    let orderStatusBumped = false;
+    if (orderRow.status === "PENDING") {
+      db.update(orders)
+        .set({ status: "IN_PROCESS", updatedAt: now })
+        .where(eq(orders.id, orderId))
+        .run();
+      orderStatusBumped = true;
+    }
+
+    if (!alreadyStarted) {
+      try {
+        insertAuditLog({
+          userId,
+          branchId: orderRow.branchId,
+          action: "KOT_BATCH_STARTED",
+          entityType: "kot_batch",
+          entityId: batchId,
+          oldValue: { kitchen_started_at: null },
+          newValue: { kitchen_started_at: now, order_id: orderId },
+        });
+      } catch (error) {
+        console.error("[orders/kot-batch start] audit:", error);
+      }
+      try {
+        recordSyncEventFromRequest(req, "KOT_BATCH_STARTED", {
+          batch_id: batchId,
+          order_id: orderId,
+          kitchen_started_at: now,
+          branch_id: orderRow.branchId,
+        });
+      } catch (error) {
+        console.error("[orders/kot-batch start] sync:", error);
+      }
+    }
+
+    // Broadcast on the same channel the kitchen view already listens to — clients
+    // patch only the target batch, leaving sibling batches untouched.
+    try {
+      const payload = {
+        batch_id: batchId,
+        order_id: orderId,
+        kitchen_started_at: now,
+        branch_id: orderRow.branchId,
+      };
+      if (orderRow.branchId) {
+        emitToBranch(orderRow.branchId, "KOT_BATCH_STARTED", payload);
+      } else {
+        emitToAll("KOT_BATCH_STARTED", payload);
+      }
+    } catch (error) {
+      console.error("[orders/kot-batch start] emit:", error);
+    }
+
+    if (orderStatusBumped) {
+      try {
+        insertAuditLog({
+          userId,
+          branchId: orderRow.branchId,
+          action: "ORDER_STATUS_CHANGED",
+          entityType: "order",
+          entityId: orderId,
+          oldValue: { status: prevOrderStatus },
+          newValue: { status: "IN_PROCESS" },
+        });
+      } catch (error) {
+        console.error("[orders/kot-batch start] order-status audit:", error);
+      }
+      try {
+        emitOrderStatusChanged({
+          order_id: orderId,
+          status: "IN_PROCESS",
+          table_id: orderRow.tableId,
+          order_type: orderRow.orderType,
+          branch_id: orderRow.branchId,
+        });
+      } catch (error) {
+        console.error("[orders/kot-batch start] order-status emit:", error);
+      }
+    }
+
+    sendSuccess(res, {
+      batch_id: batchId,
+      order_id: orderId,
+      kitchen_started_at: alreadyStarted ? batch.kitchenStartedAt : now,
+      order_status: orderStatusBumped ? "IN_PROCESS" : prevOrderStatus,
+    });
   });
 };

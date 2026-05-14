@@ -14,6 +14,10 @@ export interface UserProfile {
   username: string;
   roleName: string;
   roleId: number;
+  /** Sprint 28 — role identifier from the DB so the client can branch on role kind. */
+  roleKey?: string | null;
+  /** Sprint 28 — for Kitchen Staff, the kitchen they should see on the Kitchen Display. */
+  kitchenId?: number | null;
   branchId?: string | null;
   branchCode?: string | null;
   branchName?: string | null;
