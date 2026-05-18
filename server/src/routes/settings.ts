@@ -8,11 +8,13 @@ import { sendError, sendSuccess } from "../lib/api-response";
 import { checkPermission } from "../lib/permissions";
 import { attachBillingSettingsRoutes } from "./settings-billing";
 import { attachLoyaltyConfigRoutes } from "./settings-loyalty-v2";
+import { attachNotificationSettingsRoutes } from "./settings-notifications";
 
 const router = Router();
 
 attachBillingSettingsRoutes(router);
 attachLoyaltyConfigRoutes(router);
+attachNotificationSettingsRoutes(router);
 
 const BUSINESS_TYPES = new Set(["DINE_IN", "QSR", "CLOUD_KITCHEN"]);
 const TAX_MODES = new Set(["EXCLUSIVE", "INCLUSIVE"]);

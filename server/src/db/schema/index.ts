@@ -8,6 +8,7 @@ export * from "./kitchens";
 export * from "./loyalty";
 export * from "./menu";
 export * from "./notices";
+export * from "./notification-preferences";
 export * from "./orders";
 export * from "./outlet";
 export * from "./promos";
@@ -30,6 +31,7 @@ import * as kitchens from "./kitchens";
 import * as loyalty from "./loyalty";
 import * as menu from "./menu";
 import * as notices from "./notices";
+import * as notificationPreferences from "./notification-preferences";
 import * as orders from "./orders";
 import * as outlet from "./outlet";
 import * as promos from "./promos";
@@ -53,6 +55,7 @@ export const schema = {
   ...loyalty,
   ...menu,
   ...notices,
+  ...notificationPreferences,
   ...orders,
   ...outlet,
   ...promos,

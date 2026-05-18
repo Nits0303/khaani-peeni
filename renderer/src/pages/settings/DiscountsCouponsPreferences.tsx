@@ -697,7 +697,7 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
 
   return (
     <>
-      <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
+      <section className="rounded-xl border border-line bg-bg-card p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-medium text-fg-white">Discounts</h2>
@@ -725,7 +725,7 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
             {discounts.map((row) => (
               <li
                 key={row.id}
-                className="rounded-lg border border-bg-modal bg-bg-page/40 px-4 py-3"
+                className="rounded-lg border border-line bg-bg-page/40 px-4 py-3"
               >
                 <div className="flex flex-wrap items-start gap-3">
                   <div className="min-w-0 flex-1">
@@ -776,7 +776,7 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
         )}
       </section>
 
-      <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
+      <section className="rounded-xl border border-line bg-bg-card p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-medium text-fg-white">Coupons</h2>
@@ -827,7 +827,7 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
                   </span>
                 );
               return (
-                <li key={row.id} className="rounded-lg border border-bg-modal bg-bg-page/40 px-4 py-3">
+                <li key={row.id} className="rounded-lg border border-line bg-bg-page/40 px-4 py-3">
                   <div className="flex flex-wrap items-start gap-3">
                     <div className="min-w-0 flex-1">
                       <code className="rounded-md bg-bg-modal px-2 py-1 font-mono text-sm text-fg-white">{row.code}</code>
@@ -894,7 +894,7 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[90vh] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl focus:outline-none">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[90vh] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-line bg-bg-modal p-6 shadow-xl focus:outline-none">
             <Dialog.Title className="text-lg font-semibold text-fg-white">
               {discModal?.mode === "edit" ? `Edit Discount — ${discModal.row.name}` : "Create Discount"}
             </Dialog.Title>
@@ -910,7 +910,7 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
                 <Label className="text-fg-white">Discount Subtype</Label>
                 <div className="grid gap-2 sm:grid-cols-3">
                   {(["STANDARD", "HAPPY_HOUR", "BOGO"] as const).map((kind) => (
-                    <label key={kind} className={cn("flex cursor-pointer rounded-lg border p-3", discSubtype === kind ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                    <label key={kind} className={cn("flex cursor-pointer rounded-lg border p-3", discSubtype === kind ? "border-accent bg-bg-modal/40" : "border-line")}>
                       <input
                         type="radio"
                         className="mt-1 mr-2 accent-accent"
@@ -928,26 +928,26 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
               <div className="space-y-2">
                 <Label className="text-fg-white">Discount Type</Label>
                 <div className="flex gap-3">
-                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", discType === "FLAT" ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", discType === "FLAT" ? "border-accent bg-bg-modal/40" : "border-line")}>
                     <input type="radio" className="mt-1 mr-2 accent-accent" checked={discType === "FLAT"} onChange={() => setDiscType("FLAT")} />
                     <span className="text-sm text-fg-white">Flat Amount</span>
                   </label>
-                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", discType === "PERCENTAGE" ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", discType === "PERCENTAGE" ? "border-accent bg-bg-modal/40" : "border-line")}>
                     <input type="radio" className="mt-1 mr-2 accent-accent" checked={discType === "PERCENTAGE"} onChange={() => setDiscType("PERCENTAGE")} />
                     <span className="text-sm text-fg-white">Percentage</span>
                   </label>
                 </div>
               </div>
               {discSubtype === "HAPPY_HOUR" ? (
-                <div className="rounded-lg border border-bg-modal bg-bg-page/40 p-3">
+                <div className="rounded-lg border border-line bg-bg-page/40 p-3">
                   <Label className="text-fg-white">Happy Hour Window</Label>
                   <div className="mt-2 grid gap-3 sm:grid-cols-2">
-                    <input type="time" value={discTimeFrom} onChange={(e) => setDiscTimeFrom(e.target.value)} className="h-10 rounded-md border border-bg-modal bg-bg-card px-3 text-fg-white" />
-                    <input type="time" value={discTimeTo} onChange={(e) => setDiscTimeTo(e.target.value)} className="h-10 rounded-md border border-bg-modal bg-bg-card px-3 text-fg-white" />
+                    <input type="time" value={discTimeFrom} onChange={(e) => setDiscTimeFrom(e.target.value)} className="h-10 rounded-md border border-line bg-bg-card px-3 text-fg-white" />
+                    <input type="time" value={discTimeTo} onChange={(e) => setDiscTimeTo(e.target.value)} className="h-10 rounded-md border border-line bg-bg-card px-3 text-fg-white" />
                   </div>
                   <div className="mt-3 flex flex-wrap gap-2">
                     {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d, idx) => (
-                      <label key={d} className="inline-flex items-center gap-1 rounded border border-bg-modal px-2 py-1 text-xs text-fg-white">
+                      <label key={d} className="inline-flex items-center gap-1 rounded border border-line px-2 py-1 text-xs text-fg-white">
                         <input
                           type="checkbox"
                           checked={discDays.includes(idx)}
@@ -960,7 +960,7 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
                 </div>
               ) : null}
               {discSubtype === "BOGO" ? (
-                <div className="rounded-lg border border-bg-modal bg-bg-page/40 p-3">
+                <div className="rounded-lg border border-line bg-bg-page/40 p-3">
                   <Label className="text-fg-white">BOGO Variants</Label>
                   <p className="mt-1 text-xs text-fg-muted">Enter variant IDs for the item customer buys and the item discounted/free. The POS will validate availability at billing.</p>
                   <div className="mt-3 grid gap-3 sm:grid-cols-3">
@@ -1013,17 +1013,17 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
               <div className="space-y-2">
                 <Label className="text-fg-white">Permission Level</Label>
                 <div className="flex gap-3">
-                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", discPermission === "ANY" ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", discPermission === "ANY" ? "border-accent bg-bg-modal/40" : "border-line")}>
                     <input type="radio" className="mt-1 mr-2 accent-accent" checked={discPermission === "ANY"} onChange={() => setDiscPermission("ANY")} />
                     <span className="text-sm text-fg-white">Any staff can apply</span>
                   </label>
-                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", discPermission === "MANAGER" ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", discPermission === "MANAGER" ? "border-accent bg-bg-modal/40" : "border-line")}>
                     <input type="radio" className="mt-1 mr-2 accent-accent" checked={discPermission === "MANAGER"} onChange={() => setDiscPermission("MANAGER")} />
                     <span className="text-sm text-fg-white">Requires Manager or Admin</span>
                   </label>
                 </div>
               </div>
-              <div className="rounded-lg border border-bg-modal bg-bg-page/50 p-4">
+              <div className="rounded-lg border border-line bg-bg-page/50 p-4">
                 <p className="text-xs font-medium uppercase tracking-wide text-fg-muted">Live preview</p>
                 <div className="mt-2">
                   <DiscountPreviewBlock
@@ -1058,7 +1058,7 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[90vh] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl focus:outline-none">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[90vh] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-line bg-bg-modal p-6 shadow-xl focus:outline-none">
             <Dialog.Title className="text-lg font-semibold text-fg-white">
               {coupModal?.mode === "edit" ? `Edit Coupon — ${coupModal.row.code}` : "Create Coupon"}
             </Dialog.Title>
@@ -1095,11 +1095,11 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
               <div className="space-y-2">
                 <Label className="text-fg-white">Discount Type</Label>
                 <div className="flex gap-3">
-                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", coupType === "FLAT" ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", coupType === "FLAT" ? "border-accent bg-bg-modal/40" : "border-line")}>
                     <input type="radio" className="mt-1 mr-2 accent-accent" checked={coupType === "FLAT"} onChange={() => setCoupType("FLAT")} />
                     <span className="text-sm text-fg-white">Flat Amount</span>
                   </label>
-                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", coupType === "PERCENTAGE" ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", coupType === "PERCENTAGE" ? "border-accent bg-bg-modal/40" : "border-line")}>
                     <input type="radio" className="mt-1 mr-2 accent-accent" checked={coupType === "PERCENTAGE"} onChange={() => setCoupType("PERCENTAGE")} />
                     <span className="text-sm text-fg-white">Percentage</span>
                   </label>
@@ -1147,11 +1147,11 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
               <div className="space-y-2">
                 <Label className="text-fg-white">Usage Limit</Label>
                 <div className="flex gap-3">
-                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", !coupLimited ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", !coupLimited ? "border-accent bg-bg-modal/40" : "border-line")}>
                     <input type="radio" className="mt-1 mr-2 accent-accent" checked={!coupLimited} onChange={() => setCoupLimited(false)} />
                     <span className="text-sm text-fg-white">Unlimited</span>
                   </label>
-                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", coupLimited ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", coupLimited ? "border-accent bg-bg-modal/40" : "border-line")}>
                     <input type="radio" className="mt-1 mr-2 accent-accent" checked={coupLimited} onChange={() => setCoupLimited(true)} />
                     <span className="text-sm text-fg-white">Limited</span>
                   </label>
@@ -1171,11 +1171,11 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
               <div className="space-y-2">
                 <Label className="text-fg-white">Per-customer limit</Label>
                 <div className="flex gap-3">
-                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", !coupPerCustomerLimited ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", !coupPerCustomerLimited ? "border-accent bg-bg-modal/40" : "border-line")}>
                     <input type="radio" className="mt-1 mr-2 accent-accent" checked={!coupPerCustomerLimited} onChange={() => setCoupPerCustomerLimited(false)} />
                     <span className="text-sm text-fg-white">No limit per customer</span>
                   </label>
-                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", coupPerCustomerLimited ? "border-accent bg-bg-modal/40" : "border-bg-modal")}>
+                  <label className={cn("flex flex-1 cursor-pointer rounded-lg border p-3", coupPerCustomerLimited ? "border-accent bg-bg-modal/40" : "border-line")}>
                     <input type="radio" className="mt-1 mr-2 accent-accent" checked={coupPerCustomerLimited} onChange={() => setCoupPerCustomerLimited(true)} />
                     <span className="text-sm text-fg-white">Limited</span>
                   </label>
@@ -1223,7 +1223,7 @@ export const DiscountsCouponsPreferences = (): JSX.Element => {
               <p className="text-xs text-fg-muted">
                 Leave blank for no date restrictions. The coupon will be valid indefinitely. Dates use the outlet timezone ({timezone}).
               </p>
-              <div className="rounded-lg border border-bg-modal bg-bg-page/50 p-4">
+              <div className="rounded-lg border border-line bg-bg-page/50 p-4">
                 <p className="text-xs font-medium uppercase tracking-wide text-fg-muted">Live preview</p>
                 <div className="mt-2">
                   <DiscountPreviewBlock

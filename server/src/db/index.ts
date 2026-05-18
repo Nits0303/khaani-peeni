@@ -209,13 +209,11 @@ const ensureKotBatchKitchenStartedColumn = (database: InstanceType<typeof Databa
 };
 
 /**
- * Sprint 28 — ensure the multi-kitchen tables, the kitchen_id link columns, and
- * the per-branch seed all exist on older local DBs. Mirrors the SQL in
- * `0036_sprint28_multi_kitchen_routing.sql` so dev environments that opened the
- * app between the schema landing and the migration runner picking up the new
- * file still boot into a working state.
+ * Sprint 29 — post-migration guard: `kitchen_config`, new `kitchens` shape (no `mode` column),
+ * station group tables, KOT columns, and seeds for branches missing a Main Kitchen.
+ * If `kitchens.mode` still exists, the DB is on Sprint 28 schema — run migrations first.
  */
-const ensureSprint28KitchenInfrastructure = (database: InstanceType<typeof Database>): void => {
+const ensureSprint29KitchenInfrastructure = (database: InstanceType<typeof Database>): void => {
   const hasBranches = database
     .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'branches'`)
     .get();
@@ -223,27 +221,53 @@ const ensureSprint28KitchenInfrastructure = (database: InstanceType<typeof Datab
     return;
   }
 
+  const kitchenCols = tableColumnNames(database, "kitchens");
+  if (kitchenCols.has("mode")) {
+    return;
+  }
+
   database.exec(`
-    CREATE TABLE IF NOT EXISTS kitchens (
+    CREATE TABLE IF NOT EXISTS kitchen_config (
+      id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+      branch_id text NOT NULL UNIQUE,
+      routing_mode text DEFAULT 'SINGULAR' NOT NULL,
+      updated_at text NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS kitchen_config_branch_unique ON kitchen_config (branch_id);
+
+    CREATE TABLE IF NOT EXISTS station_groups (
       id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
       branch_id text NOT NULL,
       name text NOT NULL,
-      mode text DEFAULT 'SINGULAR' NOT NULL,
-      floor_id integer,
+      routing_strategy text DEFAULT 'MANUAL' NOT NULL,
+      round_robin_last_kitchen_id integer,
       is_active integer DEFAULT 1 NOT NULL,
-      created_at text DEFAULT (datetime('now')) NOT NULL,
-      updated_at text DEFAULT (datetime('now')) NOT NULL
+      created_at text NOT NULL DEFAULT (datetime('now')),
+      updated_at text NOT NULL DEFAULT (datetime('now'))
     );
-    CREATE INDEX IF NOT EXISTS idx_kitchens_branch ON kitchens (branch_id, is_active);
-    CREATE INDEX IF NOT EXISTS idx_kitchens_floor ON kitchens (floor_id);
-    CREATE UNIQUE INDEX IF NOT EXISTS kitchens_branch_name_unique ON kitchens (branch_id, name);
-    CREATE TABLE IF NOT EXISTS branch_kitchen_config (
+    CREATE UNIQUE INDEX IF NOT EXISTS station_groups_branch_name_unique ON station_groups (branch_id, name);
+    CREATE INDEX IF NOT EXISTS idx_station_groups_branch ON station_groups (branch_id, is_active);
+
+    CREATE TABLE IF NOT EXISTS station_group_members (
       id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-      branch_id text NOT NULL,
-      mode text DEFAULT 'SINGULAR' NOT NULL,
-      updated_at text DEFAULT (datetime('now')) NOT NULL
+      group_id integer NOT NULL,
+      kitchen_id integer NOT NULL,
+      sort_order integer DEFAULT 0 NOT NULL
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS branch_kitchen_config_branch_unique ON branch_kitchen_config (branch_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS station_group_members_group_kitchen_unique ON station_group_members (group_id, kitchen_id);
+    CREATE INDEX IF NOT EXISTS idx_sgm_group ON station_group_members (group_id);
+    CREATE INDEX IF NOT EXISTS idx_sgm_kitchen ON station_group_members (kitchen_id);
+
+    CREATE TABLE IF NOT EXISTS kot_item_redistributions (
+      id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+      kot_batch_item_id integer NOT NULL,
+      from_kitchen_id integer NOT NULL,
+      to_kitchen_id integer NOT NULL,
+      redistributed_by integer NOT NULL,
+      redistributed_at text NOT NULL,
+      branch_id text NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_redistributions_batch_item ON kot_item_redistributions (kot_batch_item_id);
   `);
 
   const addCol = (table: string, col: string, ddl: string): void => {
@@ -252,34 +276,44 @@ const ensureSprint28KitchenInfrastructure = (database: InstanceType<typeof Datab
       database.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
     }
   };
-  addCol("items", "kitchen_id", "kitchen_id integer");
-  addCol("items", "deactivated_with_kitchen", "deactivated_with_kitchen integer DEFAULT 0 NOT NULL");
-  addCol("users", "kitchen_id", "kitchen_id integer");
-  addCol("kot_batches", "kitchen_id", "kitchen_id integer");
-  addCol("kitchens", "is_main", "is_main integer DEFAULT 0 NOT NULL");
-  addCol("kitchens", "fallback_kitchen_id", "fallback_kitchen_id integer");
-  addCol("kitchens", "deactivated_by_mode_switch", "deactivated_by_mode_switch integer DEFAULT 0 NOT NULL");
-  addCol("kitchens", "pending_singular_activation", "pending_singular_activation integer DEFAULT 0 NOT NULL");
+  addCol("items", "station_group_id", "station_group_id integer");
+  addCol("kot_batches", "original_kitchen_id", "original_kitchen_id integer");
+  addCol("kot_batch_items", "current_kitchen_id", "current_kitchen_id integer");
+  addCol("kot_batch_items", "cooked_at", "cooked_at text");
 
-  // Seed SINGULAR config + Main Kitchen for every branch that doesn't have one.
   database.exec(`
-    INSERT INTO branch_kitchen_config (branch_id, mode, updated_at)
+    INSERT INTO kitchen_config (branch_id, routing_mode, updated_at)
     SELECT b.id, 'SINGULAR', datetime('now')
     FROM branches b
-    WHERE NOT EXISTS (SELECT 1 FROM branch_kitchen_config c WHERE c.branch_id = b.id);
-    INSERT INTO kitchens (branch_id, name, mode, floor_id, is_active, is_main, pending_singular_activation, deactivated_by_mode_switch, created_at, updated_at)
-    SELECT b.id, 'Main Kitchen', 'SINGULAR',
+    WHERE NOT EXISTS (SELECT 1 FROM kitchen_config c WHERE c.branch_id = b.id);
+  `);
+
+  const kc = tableColumnNames(database, "kitchens");
+  if (kc.size === 0) {
+    return;
+  }
+
+  database.exec(`
+    INSERT INTO kitchens (branch_id, name, floor_id, is_active, is_main, deactivated_by_mode_switch, created_at, updated_at)
+    SELECT b.id, 'Main Kitchen',
       COALESCE(
         (SELECT f.id FROM floors f WHERE f.branch_id = b.id AND f.is_default = 1 ORDER BY f.id ASC LIMIT 1),
         (SELECT MIN(f2.id) FROM floors f2 WHERE f2.branch_id = b.id)
       ),
-      1, 1, 0, 0, datetime('now'), datetime('now')
+      1, 1, 0, datetime('now'), datetime('now')
     FROM branches b
     WHERE NOT EXISTS (SELECT 1 FROM kitchens k WHERE k.branch_id = b.id)
       AND EXISTS (SELECT 1 FROM floors f3 WHERE f3.branch_id = b.id);
   `);
 
   database.exec(`
+    UPDATE kot_batches
+    SET kitchen_id = (
+      SELECT k.id FROM kitchens k
+      WHERE k.branch_id = kot_batches.branch_id AND k.is_main = 1
+      ORDER BY k.id ASC LIMIT 1
+    )
+    WHERE kitchen_id IS NULL;
     UPDATE kot_batches
     SET kitchen_id = (
       SELECT k.id FROM kitchens k
@@ -311,6 +345,14 @@ const ensureSprint28KitchenInfrastructure = (database: InstanceType<typeof Datab
         AND NOT EXISTS (
           SELECT 1 FROM role_permissions rp
           WHERE rp.role_id = r.id AND rp.permission = 'CAN_MANAGE_KITCHENS'
+        );
+      INSERT INTO role_permissions (role_id, branch_id, permission, granted)
+      SELECT r.id, r.branch_id, 'CAN_REDISTRIBUTE_KOT', 1
+      FROM roles r
+      WHERE r.role_key IN ('ADMIN', 'MANAGER')
+        AND NOT EXISTS (
+          SELECT 1 FROM role_permissions rp
+          WHERE rp.role_id = r.id AND rp.permission = 'CAN_REDISTRIBUTE_KOT'
         );
     `);
   }
@@ -546,6 +588,66 @@ const ensureSprint22Foundation = (database: InstanceType<typeof Database>): void
   }
 };
 
+const NOTIFICATION_TYPES_SEED = [
+  "LOW_STOCK_ALERT",
+  "WASTAGE_LOGGED",
+  "STOCK_INCONSISTENCY",
+  "STOCK_REVERSAL",
+  "ALL_ITEMS_COOKED",
+  "KOT_REDISTRIBUTED",
+  "ORDER_CANCELLED",
+  "LEAVE_REQUESTED",
+  "WARNING_ISSUED",
+  "RECEIPT_VOIDED",
+  "RECEIPT_REOPENED",
+  "RESERVATION_CREATED",
+  "RESERVATION_CANCELLED",
+  "RESERVATION_NO_SHOW",
+  "BANQUET_BOOKED",
+  "BANQUET_OVERDUE",
+  "CONFLICT_DETECTED",
+] as const;
+
+/** Notification preferences tables + default seed (all enabled). */
+const ensureNotificationPreferences = (database: InstanceType<typeof Database>): void => {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS notification_preferences (
+      id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+      branch_id text NOT NULL,
+      role_id integer NOT NULL,
+      notification_type text NOT NULL,
+      is_enabled integer DEFAULT 1 NOT NULL,
+      FOREIGN KEY (branch_id) REFERENCES branches(id),
+      FOREIGN KEY (role_id) REFERENCES roles(id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS notification_preferences_branch_role_type_unique
+      ON notification_preferences (branch_id, role_id, notification_type);
+    CREATE TABLE IF NOT EXISTS notification_batch_config (
+      id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+      branch_id text NOT NULL,
+      stock_batching_enabled integer DEFAULT 0 NOT NULL,
+      stock_batch_interval_minutes integer DEFAULT 30 NOT NULL,
+      updated_at text DEFAULT (datetime('now')) NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS notification_batch_config_branch_unique
+      ON notification_batch_config (branch_id);
+  `);
+  for (const notificationType of NOTIFICATION_TYPES_SEED) {
+    database
+      .prepare(
+        `INSERT OR IGNORE INTO notification_preferences (branch_id, role_id, notification_type, is_enabled)
+         SELECT r.branch_id, r.id, ?, 1
+         FROM roles r
+         WHERE r.branch_id IS NOT NULL`
+      )
+      .run(notificationType);
+  }
+  database.exec(`
+    INSERT OR IGNORE INTO notification_batch_config (branch_id, stock_batching_enabled, stock_batch_interval_minutes)
+    SELECT id, 0, 30 FROM branches
+  `);
+};
+
 export const initializeDatabase = (userDataPath: string): AppDatabase => {
   if (db) {
     return db;
@@ -574,11 +676,13 @@ export const initializeDatabase = (userDataPath: string): AppDatabase => {
   ensureOrderItemsFoodReadyNotifiedAtColumn(sqlite);
   ensureMergedTablesBranchColumn(sqlite);
   ensureKotBatchKitchenStartedColumn(sqlite);
-  ensureSprint28KitchenInfrastructure(sqlite);
+  ensureSprint29KitchenInfrastructure(sqlite);
+  ensureNotificationPreferences(sqlite);
 
   runSeedIfNeeded(drizzleDb);
 
   db = drizzleDb;
+  void import("../lib/stock-alert-batcher").then((m) => m.initStockBatchTimers());
   return db;
 };
 
@@ -587,6 +691,22 @@ export const getSqlite = (): SqliteConnection => {
     throw new Error("Database is not initialized.");
   }
   return sqlite;
+};
+
+/**
+ * Run `fn` inside BEGIN IMMEDIATE … COMMIT so writers serialize and readers inside
+ * the callback see a consistent snapshot (e.g. least-loaded KOT counts + inserts).
+ */
+export const runSqliteExclusiveTransaction = (fn: () => void): void => {
+  const conn = getSqlite();
+  conn.prepare("BEGIN IMMEDIATE").run();
+  try {
+    fn();
+    conn.prepare("COMMIT").run();
+  } catch (e) {
+    conn.prepare("ROLLBACK").run();
+    throw e;
+  }
 };
 
 export const getDb = (): AppDatabase => {

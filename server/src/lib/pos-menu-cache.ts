@@ -1,8 +1,9 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "../db";
 import { categories, items, modifiers, variants } from "../db/schema/menu";
-import { branchKitchenConfig, kitchens } from "../db/schema/kitchens";
+import { kitchenConfig, kitchens } from "../db/schema/kitchens";
 import { restaurantTables } from "../db/schema/tables";
+import { resolveKotTargetKitchenId } from "./kitchen-routing";
 
 export interface PosVariant {
   id: number;
@@ -22,8 +23,9 @@ export interface PosItem {
   name: string;
   is_taxable: boolean;
   show_in_menu: boolean;
-  /** Sprint 28 — kitchen station; used for FLOOR_LOCKED POS menu filtering by table floor. */
   kitchen_id: number | null;
+  /** Sprint 29 — set when item routes via a station group (POS floor filter always shows these). */
+  station_group_id: number | null;
   variants: PosVariant[];
   modifiers: PosModifier[];
 }
@@ -100,6 +102,7 @@ const buildPosDataFromDb = (branchId: string): PosDataPayload => {
         is_taxable: Boolean(it.isTaxable),
         show_in_menu: Boolean(it.showInMenu),
         kitchen_id: it.kitchenId ?? null,
+        station_group_id: it.stationGroupId ?? null,
         variants: variantRows.map((v) => ({
           id: v.id,
           name: v.name,
@@ -135,13 +138,12 @@ const buildPosDataFromDb = (branchId: string): PosDataPayload => {
 };
 
 /**
- * FLOOR_LOCKED: show items whose primary kitchen is on `tableFloorId`, or whose primary
- * kitchen is inactive with a KOT fallback (still orderable from this table).
+ * FLOOR routing mode: show items on `tableFloorId`, or any item assigned to a station group.
  */
 const filterPosDataByFloorLockedFloor = (base: PosDataPayload, branchId: string, tableFloorId: number): PosDataPayload => {
   const db = getDb();
-  const cfg = db.select().from(branchKitchenConfig).where(eq(branchKitchenConfig.branchId, branchId)).get();
-  if (!cfg || cfg.mode !== "FLOOR_LOCKED") {
+  const cfg = db.select().from(kitchenConfig).where(eq(kitchenConfig.branchId, branchId)).get();
+  if (!cfg || cfg.routingMode !== "FLOOR") {
     return base;
   }
 
@@ -149,17 +151,18 @@ const filterPosDataByFloorLockedFloor = (base: PosDataPayload, branchId: string,
   const kById = new Map(allK.map((k) => [k.id, k]));
 
   const itemVisible = (it: PosItem): boolean => {
+    if (it.station_group_id != null) {
+      return true;
+    }
     if (it.kitchen_id == null) {
       return false;
     }
-    const pk = kById.get(it.kitchen_id);
-    if (!pk) {
+    const { resolvedId } = resolveKotTargetKitchenId(kById, it.kitchen_id, "FLOOR_LOCKED", null);
+    if (resolvedId == null) {
       return false;
     }
-    if (pk.isActive === 1) {
-      return pk.floorId === tableFloorId;
-    }
-    return pk.fallbackKitchenId != null;
+    const kotKitchen = kById.get(resolvedId);
+    return kotKitchen != null && kotKitchen.floorId === tableFloorId;
   };
 
   const categories = base.categories
@@ -183,8 +186,8 @@ export const getPosMenuPayloadForRequest = (
 ): PosDataPayload => {
   const base = getPosMenuPayload(branchId);
   const db = getDb();
-  const cfg = db.select().from(branchKitchenConfig).where(eq(branchKitchenConfig.branchId, branchId)).get();
-  if (!cfg || cfg.mode !== "FLOOR_LOCKED") {
+  const cfg = db.select().from(kitchenConfig).where(eq(kitchenConfig.branchId, branchId)).get();
+  if (!cfg || cfg.routingMode !== "FLOOR") {
     return base;
   }
 

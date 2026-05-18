@@ -146,6 +146,9 @@ function passwordStrengthLabel(pw: string): "weak" | "fair" | "strong" {
   return "strong";
 }
 
+const isAdminStaff = (s: { roleKey?: string | null; roleName: string }): boolean =>
+  s.roleKey === "ADMIN" || s.roleName === "Admin";
+
 const STATUS_PILL: Record<AttendanceStatus | "NONE", { cls: string; letter: string; title: string }> = {
   PRESENT: { cls: "bg-[#7ED99F] text-black", letter: "P", title: "Present" },
   ABSENT: { cls: "bg-[#F07070] text-black", letter: "A", title: "Absent" },
@@ -949,6 +952,13 @@ export const StaffAndRolesSection = (): JSX.Element => {
     status: AttendanceStatus
   ): Promise<void> => {
     if (!token) return;
+    const target =
+      staff.find((m) => m.id === userId) ??
+      (staffDetail?.id === userId ? staffDetail : null);
+    if (target && isAdminStaff(target)) {
+      showError("Attendance is not tracked for Admin accounts.");
+      return;
+    }
     try {
       await apiPost("/api/attendance", { user_id: userId, date, status }, token);
       // Refresh detail month if open for this user.
@@ -981,7 +991,8 @@ export const StaffAndRolesSection = (): JSX.Element => {
     const key: AttendanceStatus | "NONE" = att?.status ?? "NONE";
     const cfg = STATUS_PILL[key];
     const isLeave = key === "LEAVE";
-    const interactive = canManageAttendance && !isLeave;
+    const adminAccount = isAdminStaff(s);
+    const interactive = canManageAttendance && !isLeave && !adminAccount;
     const open = rowPillPopover?.staffId === s.id;
     const pill = (
       <span
@@ -991,7 +1002,7 @@ export const StaffAndRolesSection = (): JSX.Element => {
           interactive && "cursor-pointer ring-1 ring-transparent hover:ring-fg-white/40",
           !interactive && "cursor-default"
         )}
-        title={cfg.title}
+        title={adminAccount ? "Attendance is not tracked for Admin accounts" : cfg.title}
         data-pill-trigger="1"
         onClick={(e) => {
           e.stopPropagation();
@@ -1004,7 +1015,12 @@ export const StaffAndRolesSection = (): JSX.Element => {
     );
     return (
       <span className="relative">
-        {isLeave ? (
+        {adminAccount ? (
+          <Tooltip>
+            <TooltipTrigger asChild>{pill}</TooltipTrigger>
+            <TooltipContent>Attendance is not tracked for Admin accounts.</TooltipContent>
+          </Tooltip>
+        ) : isLeave ? (
           <Tooltip>
             <TooltipTrigger asChild>{pill}</TooltipTrigger>
             <TooltipContent>Leave approved for today.</TooltipContent>
@@ -1528,8 +1544,12 @@ export const StaffAndRolesSection = (): JSX.Element => {
                           // - the date is not in the future, AND
                           // - either there is a pending leave OR the cell isn't already an
                           //   approved leave (because approved leave isn't editable from here).
+                          const detailIsAdmin = staffDetail ? isAdminStaff(staffDetail) : false;
                           const interactive =
-                            canManageAttendance && !isFuture && (Boolean(pendingLeave) || !isApprovedLeave);
+                            canManageAttendance &&
+                            !detailIsAdmin &&
+                            !isFuture &&
+                            (Boolean(pendingLeave) || !isApprovedLeave);
                           const canApproveLeave = canManageLeave && Boolean(pendingLeave);
                           const open = calPopover?.date === k;
 

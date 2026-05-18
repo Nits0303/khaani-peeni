@@ -6,6 +6,8 @@ import { getDb } from "../db";
 import { rolePermissions, users } from "../db/schema";
 import { and, eq } from "drizzle-orm";
 import { getJwtSecret } from "../auth/jwt-secret";
+import { FILTERED_SOCKET_EVENTS } from "../lib/notification-types";
+import { isSocketEventEnabledForRole } from "../lib/notification-preferences-cache";
 
 type SocketMeta = {
   userId: number;
@@ -198,6 +200,12 @@ export const emitToUser = (userId: number, eventName: string, payload: unknown):
     return;
   }
   for (const sid of set) {
+    if (FILTERED_SOCKET_EVENTS.has(eventName)) {
+      const meta = socketMeta.get(sid);
+      if (!meta?.branchId || !isSocketEventEnabledForRole(meta.branchId, meta.roleId, eventName)) {
+        continue;
+      }
+    }
     io.to(sid).emit(eventName, payload);
   }
 };
@@ -223,6 +231,12 @@ export const emitToRole = (
         continue;
       }
     }
+    if (FILTERED_SOCKET_EVENTS.has(eventName)) {
+      const meta = socketMeta.get(sid);
+      if (!meta?.branchId || !isSocketEventEnabledForRole(meta.branchId, meta.roleId, eventName)) {
+        continue;
+      }
+    }
     io.to(sid).emit(eventName, payload);
   }
 };
@@ -236,7 +250,14 @@ export const emitToBranch = (branchId: string, eventName: string, payload: unkno
   if (!set) {
     return;
   }
+  const filter = FILTERED_SOCKET_EVENTS.has(eventName);
   for (const sid of set) {
+    if (filter) {
+      const meta = socketMeta.get(sid);
+      if (!meta || !isSocketEventEnabledForRole(branchId, meta.roleId, eventName)) {
+        continue;
+      }
+    }
     io.to(sid).emit(eventName, payload);
   }
 };
@@ -246,7 +267,18 @@ export const emitToAll = (eventName: string, payload: unknown): void => {
   if (!io) {
     return;
   }
-  io.emit(eventName, payload);
+  if (!FILTERED_SOCKET_EVENTS.has(eventName)) {
+    io.emit(eventName, payload);
+    return;
+  }
+  for (const [sid, meta] of socketMeta) {
+    if (!meta.branchId) {
+      continue;
+    }
+    if (isSocketEventEnabledForRole(meta.branchId, meta.roleId, eventName)) {
+      io.to(sid).emit(eventName, payload);
+    }
+  }
 };
 
 /** Sprint 18 — CONFLICT_DETECTED and similar admin-only signals (CAN_CONFIGURE_SETTINGS roles). */
@@ -274,6 +306,13 @@ export const emitToRolesWithPermission = (
       continue;
     }
     seen.add(r.roleId);
+    if (
+      branchId &&
+      FILTERED_SOCKET_EVENTS.has(eventName) &&
+      !isSocketEventEnabledForRole(branchId, r.roleId, eventName)
+    ) {
+      continue;
+    }
     emitToRole(r.roleId, eventName, payload, branchId);
   }
 };

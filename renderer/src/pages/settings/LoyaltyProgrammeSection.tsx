@@ -378,7 +378,7 @@ export const LoyaltyProgrammeSection = (): JSX.Element => {
       description="Reward returning customers with points they can redeem for free deals you configure."
     >
       <div className="mx-auto max-w-3xl space-y-8">
-        <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
+        <section className="rounded-xl border border-line bg-bg-card p-5">
           <h2 className="text-lg font-medium text-fg-white">Programme Configuration</h2>
           <p className="mt-1 text-sm text-fg-muted">
             Toggle the loyalty programme on or off and set the earning rate. When off, no
@@ -451,7 +451,7 @@ export const LoyaltyProgrammeSection = (): JSX.Element => {
           </div>
         </section>
 
-        <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
+        <section className="rounded-xl border border-line bg-bg-card p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-lg font-medium text-fg-yellow">Loyalty Deals</h2>
@@ -486,7 +486,7 @@ export const LoyaltyProgrammeSection = (): JSX.Element => {
                   key={d.id}
                   className={cn(
                     "flex flex-col gap-3 rounded-lg border bg-bg-page/40 p-4",
-                    d.is_active ? "border-bg-modal" : "border-bg-modal/50 opacity-70"
+                    d.is_active ? "border-line" : "border-line/50 opacity-70"
                   )}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -507,7 +507,7 @@ export const LoyaltyProgrammeSection = (): JSX.Element => {
                       </li>
                     ))}
                   </ul>
-                  <div className="mt-auto flex items-center justify-between border-t border-bg-modal/60 pt-2">
+                  <div className="mt-auto flex items-center justify-between border-t border-line/60 pt-2">
                     <ToggleSwitch
                       id={`deal-active-${d.id}`}
                       label="Active"
@@ -542,9 +542,9 @@ export const LoyaltyProgrammeSection = (): JSX.Element => {
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
           <Dialog.Content
-            className="fixed left-1/2 top-1/2 z-[80] flex max-h-[90vh] w-[95vw] max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-bg-modal bg-bg-modal shadow-xl focus:outline-none"
+            className="fixed left-1/2 top-1/2 z-[80] flex max-h-[90vh] w-[95vw] max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-line bg-bg-modal shadow-xl focus:outline-none"
           >
-            <header className="flex items-start justify-between gap-3 border-b border-bg-modal/60 p-5">
+            <header className="flex items-start justify-between gap-3 border-b border-line/60 p-5">
               <div>
                 <Dialog.Title className="text-lg font-semibold text-fg-white">
                   {dealModal?.mode === "edit" ? `Edit Deal — ${dealModal.row.name}` : "Add Loyalty Deal"}
@@ -594,7 +594,7 @@ export const LoyaltyProgrammeSection = (): JSX.Element => {
                     onChange={(e) => setDealDescription(e.target.value)}
                     placeholder="Short note visible to cashier at billing."
                   />
-                  <div className="rounded-md border border-bg-modal bg-bg-page/40 px-4 py-3">
+                  <div className="rounded-md border border-line bg-bg-page/40 px-4 py-3">
                     <ToggleSwitch
                       id="deal-active"
                       label="Active"
@@ -625,13 +625,13 @@ export const LoyaltyProgrammeSection = (): JSX.Element => {
                   </Button>
                 </div>
 
-                <div className="mt-3 max-h-[280px] overflow-y-auto rounded-md border border-bg-modal/60 bg-bg-page/30">
+                <div className="mt-3 max-h-[280px] overflow-y-auto rounded-md border border-line/60 bg-bg-page/30">
                   {dealItems.length === 0 ? (
                     <p className="px-4 py-8 text-center text-xs text-fg-muted">
                       No items added yet. Click + Add Item to add menu items to this deal.
                     </p>
                   ) : (
-                    <ul className="divide-y divide-bg-modal/40">
+                    <ul className="divide-y divide-line/40">
                       {dealItems.map((it) => (
                         <li
                           key={it.variant_id}
@@ -657,7 +657,7 @@ export const LoyaltyProgrammeSection = (): JSX.Element => {
                               <Minus className="h-3.5 w-3.5" />
                             </Button>
                             <span
-                              className="inline-flex h-7 w-8 items-center justify-center rounded border border-bg-modal bg-bg-page text-sm font-medium text-fg-white"
+                              className="inline-flex h-7 w-8 items-center justify-center rounded border border-line bg-bg-page text-sm font-medium text-fg-white"
                               aria-label={`Quantity ${it.quantity}`}
                             >
                               {it.quantity}
@@ -705,7 +705,7 @@ export const LoyaltyProgrammeSection = (): JSX.Element => {
               </section>
             </div>
 
-            <footer className="flex items-center justify-between gap-2 border-t border-bg-modal/60 p-5">
+            <footer className="flex items-center justify-between gap-2 border-t border-line/60 p-5">
               <Button type="button" variant="secondary" onClick={() => setDealModal(null)}>
                 Cancel
               </Button>
@@ -737,10 +737,10 @@ export const LoyaltyProgrammeSection = (): JSX.Element => {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[90] bg-black/40" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[100] max-h-[80vh] w-full max-w-md -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border border-bg-modal bg-bg-card shadow-xl focus:outline-none">
-            <div className="border-b border-bg-modal p-4">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[100] max-h-[80vh] w-full max-w-md -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border border-line bg-bg-card shadow-xl focus:outline-none">
+            <div className="border-b border-line p-4">
               <Dialog.Title className="text-base font-semibold text-fg-white">Add Item to Deal</Dialog.Title>
-              <div className="mt-3 flex items-center gap-2 rounded-md border border-bg-modal bg-bg-page px-3 py-1.5">
+              <div className="mt-3 flex items-center gap-2 rounded-md border border-line bg-bg-page px-3 py-1.5">
                 <Search className="h-4 w-4 text-fg-muted" aria-hidden />
                 <Input
                   autoFocus

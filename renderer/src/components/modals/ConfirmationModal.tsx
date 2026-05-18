@@ -37,8 +37,11 @@ export const ConfirmationModal = ({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl focus:outline-none">
+        <Dialog.Overlay forceMount className="app-modal-overlay fixed inset-0 z-[70] bg-bg-modal/60" />
+        <Dialog.Content
+          forceMount
+          className="app-modal-content fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-modal p-6 shadow-sm focus:outline-none"
+        >
           <Dialog.Title className="text-lg font-semibold text-fg-white">{title}</Dialog.Title>
           <p className="mt-2 text-sm text-fg-muted">{description}</p>
           {warning ? <p className="mt-3 text-sm text-fg-yellow">{warning}</p> : null}

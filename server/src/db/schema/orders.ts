@@ -1,10 +1,12 @@
 import { sql } from "drizzle-orm";
 import { check, index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { users } from "./auth";
+import { branches } from "./branches";
 import { customers } from "./customers";
 import { modifiers } from "./menu";
 import { variants } from "./menu";
 import { restaurantTables } from "./tables";
+import { kitchens } from "./kitchens";
 
 export const orders = sqliteTable(
   "orders",
@@ -141,11 +143,11 @@ export const kotBatches = sqliteTable("kot_batches", {
    */
   kitchenStartedAt: text("kitchen_started_at"),
   /**
-   * Sprint 28 — destination kitchen for this batch. Set at creation time, immutable
-   * afterwards (reprint and retry both target the same kitchen). NULL on rows that
-   * predate Sprint 28; the migration backfills these to the branch's Main Kitchen.
+   * Sprint 28/29 — destination kitchen for this batch. Set at creation time.
    */
-  kitchenId: integer("kitchen_id"),
+  kitchenId: integer("kitchen_id").references(() => kitchens.id),
+  /** Sprint 29 — original kitchen before drag-and-drop redistribution; NULL if never moved. */
+  originalKitchenId: integer("original_kitchen_id").references(() => kitchens.id),
 });
 
 export const kotBatchItems = sqliteTable("kot_batch_items", {
@@ -157,4 +159,34 @@ export const kotBatchItems = sqliteTable("kot_batch_items", {
   orderItemId: integer("order_item_id")
     .notNull()
     .references(() => orderItems.id),
+  /** Sprint 29 — display routing after redistribution; NULL = use batch kitchen_id. */
+  currentKitchenId: integer("current_kitchen_id").references(() => kitchens.id),
+  /** Sprint 29 — when kitchen marked this line cooked (Kitchen Display). */
+  cookedAt: text("cooked_at"),
 });
+
+export const kotItemRedistributions = sqliteTable(
+  "kot_item_redistributions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    kotBatchItemId: integer("kot_batch_item_id")
+      .notNull()
+      .references(() => kotBatchItems.id),
+    fromKitchenId: integer("from_kitchen_id")
+      .notNull()
+      .references(() => kitchens.id),
+    toKitchenId: integer("to_kitchen_id")
+      .notNull()
+      .references(() => kitchens.id),
+    redistributedBy: integer("redistributed_by")
+      .notNull()
+      .references(() => users.id),
+    redistributedAt: text("redistributed_at").notNull(),
+    branchId: text("branch_id")
+      .notNull()
+      .references(() => branches.id),
+  },
+  (t) => ({
+    idxBatchItem: index("idx_redistributions_batch_item").on(t.kotBatchItemId),
+  })
+);

@@ -70,6 +70,12 @@ const SUB_LINKS: Array<{
     requires: ["CAN_CONFIGURE_SETTINGS", "CAN_VIEW_AUDIT_LOGS"],
   },
   {
+    to: "/settings/notifications",
+    label: "Notifications",
+    badgeKey: null,
+    requires: ["CAN_CONFIGURE_SETTINGS"],
+  },
+  {
     to: "/settings/notices",
     label: "Notices",
     badgeKey: null,
@@ -105,7 +111,7 @@ export const RestaurantSettingsLayout = (): JSX.Element => {
 
   return (
     <div className="flex h-full min-h-0 w-full flex-1 gap-4">
-      <nav className="sticky top-0 w-56 shrink-0 self-start rounded-xl border border-bg-modal bg-bg-card px-2 py-4 shadow-sm">
+      <nav className="sticky top-0 w-56 shrink-0 self-start rounded-xl border border-bg-modal bg-bg-card px-2 py-4">
         <ul className="space-y-1">
           {SUB_LINKS.map((link) => {
             const hasAnyOfRequires = !link.requires || link.requires.some((p) => permissions.includes(p));

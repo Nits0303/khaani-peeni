@@ -23,7 +23,7 @@ export const LanServerReconnectScreen = (): JSX.Element => {
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-bg-page px-4 text-fg-white">
-      <div className="w-full max-w-md rounded-xl border border-bg-modal bg-bg-card p-8 shadow-lg">
+      <div className="w-full max-w-md rounded-xl border border-line bg-bg-card p-8 shadow-lg">
         <h1 className="text-xl font-semibold text-fg-yellow">Connect to khaani-peeni server</h1>
         <p className="mt-2 text-sm text-fg-muted">
           This page could not reach the POS API. Enter the IP address of the machine running khaani-peeni (same Wi‑Fi

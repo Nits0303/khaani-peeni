@@ -375,7 +375,7 @@ export const AuditLogsSection = (): JSX.Element => {
           <div className="w-44 space-y-1.5">
             <Label className="text-fg-white">User</Label>
             <select
-              className="w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white"
+              className="w-full rounded-md border border-line bg-bg-card px-3 py-2 text-sm text-fg-white"
               value={userId}
               onChange={(e) => {
                 setUserId(e.target.value);
@@ -393,7 +393,7 @@ export const AuditLogsSection = (): JSX.Element => {
           <div className="w-48 space-y-1.5">
             <Label className="text-fg-white">Action Type</Label>
             <select
-              className="w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white"
+              className="w-full rounded-md border border-line bg-bg-card px-3 py-2 text-sm text-fg-white"
               value={category}
               onChange={(e) => {
                 setCategory(e.target.value);
@@ -410,7 +410,7 @@ export const AuditLogsSection = (): JSX.Element => {
           <div className="w-44 space-y-1.5">
             <Label className="text-fg-white">Date Range</Label>
             <select
-              className="w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white"
+              className="w-full rounded-md border border-line bg-bg-card px-3 py-2 text-sm text-fg-white"
               value={datePreset}
               onChange={(e) => {
                 setDatePreset(e.target.value as Preset);
@@ -497,9 +497,9 @@ export const AuditLogsSection = (): JSX.Element => {
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto rounded-lg border border-bg-modal">
+            <div className="overflow-x-auto rounded-lg border border-line">
               <table className="w-full min-w-[720px] text-left text-sm">
-                <thead className="border-b border-bg-modal bg-bg-card">
+                <thead className="border-b border-line bg-bg-card">
                   <tr>
                     <th className="px-3 py-2 font-medium text-fg-muted">Timestamp</th>
                     <th className="px-3 py-2 font-medium text-fg-muted">User</th>
@@ -510,7 +510,7 @@ export const AuditLogsSection = (): JSX.Element => {
                 </thead>
                 <tbody>
                   {logs.map((row) => (
-                    <tr key={row.id} className="border-b border-bg-modal/60 last:border-0">
+                    <tr key={row.id} className="border-b border-line/60 last:border-0">
                       <td className="px-3 py-2 text-fg-muted">{formatTs(row.createdAt, timezone)}</td>
                       <td className="px-3 py-2">
                         {row.userId == null || !row.userName ? (
@@ -572,7 +572,7 @@ export const AuditLogsSection = (): JSX.Element => {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[85vh] w-full max-w-4xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl focus:outline-none">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[85vh] w-full max-w-4xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-line bg-bg-modal p-6 shadow-xl focus:outline-none">
             <Dialog.Title className="text-lg font-semibold text-fg-white">Change details</Dialog.Title>
             {detail ? (
               <p className="mt-1 text-sm text-fg-muted">

@@ -1,141 +1,112 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChefHat } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChefHat, GripVertical } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/hooks/useToast";
-import { ApiError, apiGet, apiPost } from "@renderer/lib/api";
+import { ApiError, apiGet, apiPost, apiPut } from "@renderer/lib/api";
+import { cn } from "@renderer/lib/utils";
 import { formatRunningElapsed } from "@renderer/pages/orders/elapsed-format";
 import { registerAsKitchenDisplay, subscribeRealtimeEvent, subscribeSocketConnect } from "@renderer/lib/realtime";
 import { useAuthStore } from "@renderer/stores/auth-store";
-import { useOrdersStore } from "@renderer/stores/orders-store";
 import { useSettingsStore } from "@renderer/stores/settings-store";
-import { kotBatchHasActionableKitchenLines } from "@shared/kot-kitchen-visibility";
 
 interface KitchenOption {
   id: number;
   name: string;
   is_active: boolean;
+  floor_name?: string | null;
 }
 
-export interface KotBatchPayload {
-  id: number;
+interface PendingItem {
+  kot_batch_item_id: number;
+  order_item_id: number;
+  item_name: string;
+  variant_name: string;
+  quantity: number;
+  kitchen_note: string | null;
+  is_cancelled_line: boolean;
+  cooked_at: string | null;
+  modifiers: { name: string; quantity: number }[];
+}
+
+interface PendingTable {
+  table_key: string;
+  table_label: string;
+  floor_name: string | null;
   order_id: number;
-  kot_number: number;
-  kot_event_id?: string | null;
-  is_cancellation?: boolean;
-  sent_at: string;
-  sent_by: number;
   order_type: string;
-  order_status: string;
-  /**
-   * Sprint 27 follow-up — per-batch "in process" timestamp. NULL = the kitchen
-   * hasn't started this specific batch yet (button "Mark in process" still
-   * visible); ISO timestamp = started. This is decoupled from `order_status` so
-   * sibling batches under the same order can be in different states.
-   */
-  kitchen_started_at?: string | null;
-  table_id: number | null;
-  table_name: string | null;
-  customer_name: string | null;
-  customer_phone: string | null;
-  token_number: number | null;
-  /** Sprint 28 — destination kitchen for this batch. */
-  kitchen_id?: number | null;
-  kitchen_name?: string | null;
-  items: {
-    order_item_id?: number;
-    quantity: number;
-    item_name: string;
-    variant_name: string;
-    kitchen_note: string | null;
-    is_cancelled_line?: boolean;
-    /** Set when this specific line has been marked "Cooked" by the kitchen (sticky). */
-    food_ready_notified_at?: string | null;
-    modifiers: { name: string; quantity: number }[];
-  }[];
+  sent_at: string;
+  items: PendingItem[];
 }
 
-interface KotApiResponse {
-  kot_batches: KotBatchPayload[];
+const recalcKitchenPendingCount = (tables: PendingTable[]): number => {
+  let n = 0;
+  for (const tbl of tables) {
+    for (const it of tbl.items) {
+      if (!it.is_cancelled_line && !it.cooked_at) {
+        n += 1;
+      }
+    }
+  }
+  return n;
+};
+
+const tableFloorLabel = (tbl: PendingTable): string | null => {
+  if (tbl.floor_name?.trim()) {
+    return tbl.floor_name.trim();
+  }
+  if (tbl.order_type === "TAKEAWAY") {
+    return "Takeaway";
+  }
+  if (tbl.order_type === "DELIVERY") {
+    return "Delivery";
+  }
+  return null;
+};
+
+interface PendingKitchen {
+  kitchen_id: number;
+  kitchen_name: string;
+  floor_name: string | null;
+  is_active: boolean;
+  pending_count: number;
+  tables: PendingTable[];
 }
 
-const kotAgeBorderClass = (sentAtIso: string, nowMs: number): string => {
-  const sec = Math.max(0, (nowMs - new Date(sentAtIso).getTime()) / 1000);
-  if (sec < 300) {
-    return "border-t-fg-green";
-  }
-  if (sec < 900) {
-    return "border-t-fg-yellow";
-  }
-  return "border-t-red-500";
-};
-
-const orderTypeBadgeClass = (t: string): string => {
-  if (t === "DINE_IN") {
-    return "bg-fg-green/20 text-fg-green";
-  }
-  if (t === "TAKEAWAY") {
-    return "bg-blue-500/20 text-blue-300";
-  }
-  if (t === "DELIVERY") {
-    return "bg-fg-yellow/20 text-fg-yellow";
-  }
-  return "bg-bg-modal text-fg-muted";
-};
-
-const formatOrderType = (t: string): string => t.replace(/_/g, " ");
+interface PendingApiResponse {
+  kitchens: PendingKitchen[];
+}
 
 export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
   const token = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
+  const permissions = useAuthStore((s) => s.permissions);
   const timezone = useSettingsStore((s) => s.outlet.timezone ?? "UTC");
   const { showSuccess, showError } = useToast();
-  const [batches, setBatches] = useState<KotBatchPayload[]>([]);
+  const [kitchens, setKitchens] = useState<PendingKitchen[]>([]);
+  const [kitchenOptions, setKitchenOptions] = useState<KitchenOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [clock, setClock] = useState(() => new Date());
-  /** Order-item ids the kitchen has just marked as cooked in this session (optimistic; the
-   *  authoritative truth is `food_ready_notified_at` returned by the server on each line). */
-  const [optimisticCookedItemIds, setOptimisticCookedItemIds] = useState<Record<number, true>>({});
+  const [dragItemId, setDragItemId] = useState<number | null>(null);
+  const [dropTargetKitchenId, setDropTargetKitchenId] = useState<number | null>(null);
+  const [optimisticCooked, setOptimisticCooked] = useState<Record<number, true>>({});
+  const [optimisticUncooked, setOptimisticUncooked] = useState<Record<number, true>>({});
+  const [itemActionBusyId, setItemActionBusyId] = useState<number | null>(null);
+  const cardsScrollRef = useRef<HTMLDivElement>(null);
+  const kitchenCardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
-  // Sprint 28 — routing context. Kitchen Staff are locked to their assigned
-  // kitchen (or shown an empty state if unassigned); other roles get an "All
-  // Kitchens" selector that defaults to all and can be narrowed.
   const isKitchenStaff = user?.roleKey === "KITCHEN_STAFF";
+  const canRedistribute = permissions.includes("CAN_REDISTRIBUTE_KOT");
   const assignedKitchenId = user?.kitchenId ?? null;
-  const [kitchens, setKitchens] = useState<KitchenOption[]>([]);
   const [selectedKitchenId, setSelectedKitchenId] = useState<number | "ALL">(() =>
     isKitchenStaff ? (assignedKitchenId ?? "ALL") : "ALL"
   );
 
-  // When the user identity finishes loading, lock kitchen staff to their
-  // assigned kitchen so the filter never drifts to "ALL".
   useEffect(() => {
     if (isKitchenStaff) {
       setSelectedKitchenId(assignedKitchenId ?? "ALL");
     }
   }, [isKitchenStaff, assignedKitchenId]);
-
-  const loadKitchens = useCallback(async (): Promise<void> => {
-    if (!token) {
-      return;
-    }
-    try {
-      const data = await apiGet<{ kitchens: KitchenOption[] }>("/api/kitchens?active_only=1", token);
-      setKitchens(data.kitchens);
-    } catch {
-      // Best-effort — empty list means we'll show "All Kitchens" only.
-    }
-  }, [token]);
-
-  useEffect(() => {
-    void loadKitchens();
-  }, [loadKitchens]);
-
-  useEffect(() => {
-    return subscribeRealtimeEvent("KITCHEN_UPDATED", () => {
-      void loadKitchens();
-    });
-  }, [loadKitchens]);
 
   const effectiveKitchenId: number | null =
     isKitchenStaff
@@ -146,98 +117,54 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
         ? selectedKitchenId
         : null;
 
-  const load = useCallback(async (opts?: { showLoading?: boolean }): Promise<void> => {
-    if (!token) {
-      return;
-    }
-    // Kitchen Staff without an assignment never fetch — empty state is the truth.
-    if (isKitchenStaff && assignedKitchenId == null) {
-      setBatches([]);
-      setLoading(false);
-      return;
-    }
-    const showLoading = opts?.showLoading !== false;
-    if (showLoading) {
-      setLoading(true);
-    }
+  const loadKitchenOptions = useCallback(async (): Promise<void> => {
+    if (!token) return;
     try {
-      const params = new URLSearchParams({ include_kot_batches: "1" });
-      if (effectiveKitchenId != null) {
-        params.set("kitchen_id", String(effectiveKitchenId));
-      }
-      const data = await apiGet<KotApiResponse>(`/api/orders?${params.toString()}`, token);
-      const list = (data.kot_batches ?? []).filter((b) => kotBatchHasActionableKitchenLines(b.items));
-      useOrdersStore.getState().seedKotEventIdsFromList(list.map((b) => b.kot_event_id));
-      setBatches(list);
-      setError(null);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not load kitchen display.");
-    } finally {
-      if (showLoading) {
-        setLoading(false);
-      }
+      const data = await apiGet<{ kitchens: KitchenOption[] }>("/api/kitchens?active_only=true", token);
+      setKitchenOptions(data.kitchens);
+    } catch {
+      /* best-effort */
     }
-  }, [token, isKitchenStaff, assignedKitchenId, effectiveKitchenId]);
+  }, [token]);
+
+  const load = useCallback(
+    async (opts?: { showLoading?: boolean }): Promise<void> => {
+      if (!token) return;
+      if (isKitchenStaff && assignedKitchenId == null) {
+        setKitchens([]);
+        setLoading(false);
+        return;
+      }
+      if (opts?.showLoading !== false) setLoading(true);
+      try {
+        const params = new URLSearchParams({ include_cooked: "1" });
+        if (isKitchenStaff && effectiveKitchenId != null) {
+          params.set("kitchen_id", String(effectiveKitchenId));
+        }
+        const data = await apiGet<PendingApiResponse>(`/api/kot/pending?${params.toString()}`, token);
+        setKitchens(data.kitchens ?? []);
+        setError(null);
+      } catch (e) {
+        setError(e instanceof ApiError ? e.message : "Could not load kitchen display.");
+      } finally {
+        if (opts?.showLoading !== false) setLoading(false);
+      }
+    },
+    [token, isKitchenStaff, assignedKitchenId, effectiveKitchenId]
+  );
+
+  useEffect(() => {
+    void loadKitchenOptions();
+  }, [loadKitchenOptions]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   useEffect(() => {
-    if (!token) {
-      return;
-    }
+    if (!token) return;
     return registerAsKitchenDisplay();
   }, [token]);
-
-  /** Sprint 18 — after Socket reconnect, pull QUEUED/FAILED batches; server marks them DELIVERED. */
-  useEffect(() => {
-    if (!token) {
-      return;
-    }
-    const pullQueued = (): void => {
-      void (async () => {
-        try {
-          const params = new URLSearchParams({ include_kot_batches: "1", kot_status: "QUEUED" });
-          if (effectiveKitchenId != null) {
-            params.set("kitchen_id", String(effectiveKitchenId));
-          }
-          await apiGet<KotApiResponse>(`/api/orders?${params.toString()}`, token);
-        } catch {
-          /* ignore */
-        }
-        void load({ showLoading: false });
-      })();
-    };
-    return subscribeSocketConnect(pullQueued);
-  }, [token, load, effectiveKitchenId]);
-
-  useEffect(() => {
-    const off = subscribeRealtimeEvent("KOT_SENT", (raw) => {
-      const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
-      const batch = o?.batch as KotBatchPayload | undefined;
-      if (!batch || typeof batch.id !== "number") {
-        return;
-      }
-      // Sprint 28 — drop events that aren't routed to this display's kitchen.
-      // Kitchen Staff with no kitchen assigned will never match (their
-      // `effectiveKitchenId` is null but `assignedKitchenId` is also null,
-      // which is handled by the early return in `load`).
-      if (effectiveKitchenId != null && (batch.kitchen_id ?? null) !== effectiveKitchenId) {
-        return;
-      }
-      const eventId = typeof batch.kot_event_id === "string" && batch.kot_event_id.length > 0 ? batch.kot_event_id : null;
-      const st = useOrdersStore.getState();
-      if (eventId && st.hasKotEventId(eventId)) {
-        return;
-      }
-      if (eventId) {
-        st.rememberKotEventId(eventId);
-      }
-      void load({ showLoading: false });
-    });
-    return off;
-  }, [load, effectiveKitchenId]);
 
   useEffect(() => {
     const id = window.setInterval(() => setClock(new Date()), 1000);
@@ -245,54 +172,29 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
   }, []);
 
   useEffect(() => {
-    const offCancel = subscribeRealtimeEvent("ORDER_CANCELLED", (raw) => {
-      const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
-      const oid = o?.order_id ?? o?.orderId;
-      if (typeof oid === "number") {
-        setBatches((prev) => prev.filter((b) => b.order_id !== oid));
-      }
-    });
-    return offCancel;
-  }, []);
+    const refresh = (): void => {
+      void load({ showLoading: false });
+    };
+    const offs = [
+      subscribeRealtimeEvent("KOT_SENT", refresh),
+      subscribeRealtimeEvent("KOT_REDISTRIBUTED", refresh),
+      subscribeRealtimeEvent("KOT_ITEM_COOKED", refresh),
+      subscribeRealtimeEvent("KITCHEN_UPDATED", () => {
+        void loadKitchenOptions();
+        refresh();
+      }),
+      subscribeRealtimeEvent("ORDER_CANCELLED", refresh),
+      subscribeRealtimeEvent("ORDER_STATUS_CHANGED", refresh),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [load, loadKitchenOptions]);
 
   useEffect(() => {
-    const off = subscribeRealtimeEvent("ORDER_STATUS_CHANGED", (raw) => {
-      const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
-      const oid = o?.order_id ?? o?.orderId;
-      const st = o?.status;
-      if (typeof oid === "number" && typeof st === "string") {
-        if (st === "CANCELLED") {
-          setBatches((prev) => prev.filter((b) => b.order_id !== oid));
-        } else {
-          // Sprint 27 follow-up — only patch order_status. The kitchen card's
-          // "in process" indicator now comes from per-batch `kitchen_started_at`,
-          // so sibling batches don't get dragged along by an order-level change.
-          setBatches((prev) => prev.map((b) => (b.order_id === oid ? { ...b, order_status: st } : b)));
-        }
-      }
+    if (!token) return;
+    return subscribeSocketConnect(() => {
+      void load({ showLoading: false });
     });
-    return off;
-  }, []);
-
-  /**
-   * Sprint 27 follow-up — per-batch "started" socket event. Patches only the
-   * target batch on every connected kitchen display so multiple screens stay in
-   * sync without cascading to siblings.
-   */
-  useEffect(() => {
-    const off = subscribeRealtimeEvent("KOT_BATCH_STARTED", (raw) => {
-      const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
-      const bidRaw = o?.batch_id ?? o?.batchId;
-      const startedRaw = o?.kitchen_started_at ?? o?.kitchenStartedAt;
-      const bid = typeof bidRaw === "number" ? bidRaw : Number.parseInt(String(bidRaw ?? ""), 10);
-      const started = typeof startedRaw === "string" ? startedRaw : "";
-      if (!Number.isFinite(bid) || !started) return;
-      setBatches((prev) =>
-        prev.map((b) => (b.id === bid ? { ...b, kitchen_started_at: started } : b))
-      );
-    });
-    return off;
-  }, []);
+  }, [token, load]);
 
   const timeLine = useMemo((): string => {
     try {
@@ -308,44 +210,357 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
     }
   }, [clock, timezone]);
 
-  /**
-   * Sprint 27 follow-up — per-batch "Mark in process". Only the tapped batch
-   * flips to in-process; siblings under the same order stay queued until they
-   * are individually started. The first batch on a PENDING order also bumps
-   * the order's overall status to IN_PROCESS on the server side; subsequent
-   * batches don't re-bump.
-   */
-  const markBatchInProcess = async (orderId: number, batchId: number): Promise<void> => {
-    if (!token) {
+  const visibleKitchens = useMemo(() => {
+    if (isKitchenStaff && effectiveKitchenId != null) {
+      return kitchens.filter((k) => k.kitchen_id === effectiveKitchenId);
+    }
+    return kitchens;
+  }, [kitchens, effectiveKitchenId, isKitchenStaff]);
+
+  const adminDisplayKitchens = useMemo((): PendingKitchen[] => {
+    if (isKitchenStaff) {
+      return visibleKitchens;
+    }
+    if (kitchenOptions.length === 0) {
+      return kitchens;
+    }
+    const pendingById = new Map(kitchens.map((k) => [k.kitchen_id, k]));
+    return kitchenOptions.map((opt) => {
+      const pending = pendingById.get(opt.id);
+      if (pending) {
+        return pending;
+      }
+      return {
+        kitchen_id: opt.id,
+        kitchen_name: opt.name,
+        floor_name: opt.floor_name ?? null,
+        is_active: opt.is_active,
+        pending_count: 0,
+        tables: [],
+      };
+    });
+  }, [isKitchenStaff, visibleKitchens, kitchens, kitchenOptions]);
+
+  useEffect(() => {
+    if (isKitchenStaff) {
       return;
     }
-    // Optimistic update — patch only the target batch so the user sees instant feedback.
-    const now = new Date().toISOString();
-    setBatches((prev) =>
-      prev.map((b) => (b.id === batchId ? { ...b, kitchen_started_at: b.kitchen_started_at ?? now } : b))
-    );
+    if (selectedKitchenId === "ALL") {
+      cardsScrollRef.current?.scrollTo({ left: 0, behavior: "smooth" });
+      return;
+    }
+    const el = kitchenCardRefs.current.get(selectedKitchenId);
+    el?.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
+  }, [selectedKitchenId, isKitchenStaff, adminDisplayKitchens.length]);
+
+  const itemIsCooked = useCallback(
+    (it: PendingItem): boolean => {
+      if (optimisticUncooked[it.kot_batch_item_id]) {
+        return false;
+      }
+      return Boolean(it.cooked_at || optimisticCooked[it.kot_batch_item_id]);
+    },
+    [optimisticCooked, optimisticUncooked]
+  );
+
+  const tableActionableItems = (tbl: PendingTable): PendingItem[] =>
+    tbl.items.filter((it) => !it.is_cancelled_line);
+
+  const tableAllCooked = (tbl: PendingTable): boolean => {
+    const actionable = tableActionableItems(tbl);
+    return actionable.length > 0 && actionable.every((it) => itemIsCooked(it));
+  };
+
+  const markCooked = async (kotBatchItemId: number): Promise<void> => {
+    if (!token) return;
+    await apiPut(`/api/kot/items/${kotBatchItemId}/mark-cooked`, {}, token);
+    setOptimisticCooked((prev) => ({ ...prev, [kotBatchItemId]: true }));
+    setOptimisticUncooked((prev) => {
+      const next = { ...prev };
+      delete next[kotBatchItemId];
+      return next;
+    });
+  };
+
+  const unmarkCooked = async (kotBatchItemId: number): Promise<void> => {
+    if (!token) return;
+    await apiPut(`/api/kot/items/${kotBatchItemId}/unmark-cooked`, {}, token);
+    setOptimisticUncooked((prev) => ({ ...prev, [kotBatchItemId]: true }));
+    setOptimisticCooked((prev) => {
+      const next = { ...prev };
+      delete next[kotBatchItemId];
+      return next;
+    });
+  };
+
+  const toggleStaffItemCooked = async (it: PendingItem): Promise<void> => {
+    if (!token || it.is_cancelled_line || itemActionBusyId != null) {
+      return;
+    }
+    const cooked = itemIsCooked(it);
+    setItemActionBusyId(it.kot_batch_item_id);
     try {
-      await apiPost(`/api/orders/${orderId}/kot-batches/${batchId}/in-process`, {}, token);
+      if (cooked) {
+        await unmarkCooked(it.kot_batch_item_id);
+        showSuccess("Marked not cooked.");
+      } else {
+        await markCooked(it.kot_batch_item_id);
+        showSuccess("Marked cooked.");
+      }
+      void load({ showLoading: false });
     } catch (e) {
-      // Rollback the optimistic flip and surface the error.
-      setBatches((prev) =>
-        prev.map((b) => (b.id === batchId ? { ...b, kitchen_started_at: null } : b))
+      showError(
+        e instanceof ApiError
+          ? e.message
+          : cooked
+            ? "Could not undo cooked status."
+            : "Could not mark as cooked."
       );
-      setError(e instanceof ApiError ? e.message : "Update failed.");
+    } finally {
+      setItemActionBusyId(null);
     }
   };
 
-  const markItemCooked = async (orderId: number, orderItemId: number): Promise<void> => {
-    if (!token) {
-      return;
-    }
+  const markCookedLegacy = async (kotBatchItemId: number): Promise<void> => {
     try {
-      await apiPost<{ ok: boolean }>(`/api/orders/${orderId}/items/${orderItemId}/food-ready`, {}, token);
-      showSuccess("Item marked cooked — floor notified.");
-      setOptimisticCookedItemIds((prev) => ({ ...prev, [orderItemId]: true }));
+      await markCooked(kotBatchItemId);
+      showSuccess("Item marked cooked.");
+      void load({ showLoading: false });
     } catch (e) {
       showError(e instanceof ApiError ? e.message : "Could not mark item cooked.");
     }
+  };
+
+  const applyLocalRedistribute = useCallback((kotBatchItemId: number, toKitchenId: number): void => {
+    setKitchens((prev) => {
+      let draggedItem: PendingItem | undefined;
+      let draggedTable: PendingTable | undefined;
+      let fromKitchenId: number | undefined;
+
+      const stripped = prev.map((k) => {
+        const nextTables: PendingTable[] = [];
+        for (const tbl of k.tables) {
+          const idx = tbl.items.findIndex((i) => i.kot_batch_item_id === kotBatchItemId);
+          if (idx === -1) {
+            nextTables.push(tbl);
+            continue;
+          }
+          fromKitchenId = k.kitchen_id;
+          draggedItem = tbl.items[idx];
+          const remainingItems = tbl.items.filter((i) => i.kot_batch_item_id !== kotBatchItemId);
+          if (remainingItems.length > 0) {
+            nextTables.push({ ...tbl, items: remainingItems });
+          }
+          draggedTable = tbl;
+        }
+        return {
+          ...k,
+          tables: nextTables,
+          pending_count: recalcKitchenPendingCount(nextTables),
+        };
+      });
+
+      if (!draggedItem || !draggedTable || fromKitchenId === toKitchenId) {
+        return prev;
+      }
+
+      const addToKitchen = (k: PendingKitchen): PendingKitchen => {
+        const tables = [...k.tables];
+        const tIdx = tables.findIndex((t) => t.table_key === draggedTable!.table_key);
+        if (tIdx >= 0) {
+          tables[tIdx] = {
+            ...tables[tIdx],
+            items: [...tables[tIdx].items, draggedItem!],
+          };
+        } else {
+          tables.push({
+            table_key: draggedTable!.table_key,
+            table_label: draggedTable!.table_label,
+            floor_name: draggedTable!.floor_name,
+            order_id: draggedTable!.order_id,
+            order_type: draggedTable!.order_type,
+            sent_at: draggedTable!.sent_at,
+            items: [draggedItem!],
+          });
+        }
+        return {
+          ...k,
+          tables,
+          pending_count: recalcKitchenPendingCount(tables),
+        };
+      };
+
+      const targetIdx = stripped.findIndex((k) => k.kitchen_id === toKitchenId);
+      if (targetIdx >= 0) {
+        return stripped.map((k) => (k.kitchen_id === toKitchenId ? addToKitchen(k) : k));
+      }
+
+      const targetMeta = kitchenOptions.find((o) => o.id === toKitchenId);
+      const newKitchen: PendingKitchen = {
+        kitchen_id: toKitchenId,
+        kitchen_name: targetMeta?.name ?? `Kitchen #${toKitchenId}`,
+        floor_name: targetMeta?.floor_name ?? null,
+        is_active: targetMeta?.is_active ?? true,
+        pending_count: 0,
+        tables: [],
+      };
+      return [...stripped, addToKitchen(newKitchen)];
+    });
+  }, [kitchenOptions]);
+
+  const redistributeItem = async (kotBatchItemId: number, toKitchenId: number): Promise<void> => {
+    if (!token || !canRedistribute) return;
+    const snapshot = kitchens;
+    applyLocalRedistribute(kotBatchItemId, toKitchenId);
+    try {
+      await apiPost("/api/kot/redistribute-item", { kot_batch_item_id: kotBatchItemId, to_kitchen_id: toKitchenId }, token);
+      showSuccess("Item moved to another kitchen.");
+    } catch (e) {
+      setKitchens(snapshot);
+      showError(e instanceof ApiError ? e.message : "Could not move item.");
+    }
+  };
+
+  const findKitchenIdForItem = (kotBatchItemId: number): number | null => {
+    for (const k of kitchens) {
+      for (const tbl of k.tables) {
+        if (tbl.items.some((i) => i.kot_batch_item_id === kotBatchItemId)) {
+          return k.kitchen_id;
+        }
+      }
+    }
+    return null;
+  };
+
+  const onDropOnKitchen = (toKitchenId: number): void => {
+    if (dragItemId == null) return;
+    const fromKitchenId = findKitchenIdForItem(dragItemId);
+    setDragItemId(null);
+    setDropTargetKitchenId(null);
+    if (fromKitchenId === toKitchenId) {
+      return;
+    }
+    void redistributeItem(dragItemId, toKitchenId);
+  };
+
+  const renderItemRow = (it: PendingItem, draggable: boolean, staffList = false): JSX.Element => {
+    const cooked = itemIsCooked(it);
+    const cancelled = Boolean(it.is_cancelled_line);
+    const busy = itemActionBusyId === it.kot_batch_item_id;
+
+    if (staffList) {
+      return (
+        <button
+          key={it.kot_batch_item_id}
+          type="button"
+          disabled={cancelled || busy || itemActionBusyId != null}
+          onClick={() => void toggleStaffItemCooked(it)}
+          className={cn(
+            "flex w-full items-start gap-2 rounded-lg border px-2 py-2 text-left transition-colors",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+            cancelled && "cursor-not-allowed opacity-50",
+            !cancelled && cooked && "border-fg-green/50 bg-fg-green/20",
+            !cancelled && !cooked && "border-bg-modal/40 bg-bg-page/50 hover:border-accent/40 hover:bg-bg-modal/30",
+            busy && "opacity-70"
+          )}
+        >
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span
+                className={cn(
+                  "font-medium",
+                  cancelled && "line-through text-fg-muted",
+                  cooked && "text-fg-green",
+                  !cooked && !cancelled && "text-fg-white"
+                )}
+              >
+                x{it.quantity} {it.item_name} ({it.variant_name})
+              </span>
+            </div>
+            {it.modifiers.map((m, mi) => (
+              <p key={mi} className={cn("ml-1 text-[11px]", cooked ? "text-fg-green/80" : "text-fg-muted")}>
+                — {m.name} x{m.quantity}
+              </p>
+            ))}
+            {it.kitchen_note ? <p className="text-[11px] text-fg-yellow">NOTE: {it.kitchen_note}</p> : null}
+          </div>
+          {!cancelled ? (
+            cooked ? (
+              <Check className="mt-0.5 h-5 w-5 shrink-0 text-fg-green" aria-hidden />
+            ) : (
+              <span className="mt-0.5 shrink-0 text-[10px] font-medium uppercase tracking-wide text-fg-muted">
+                Cook
+              </span>
+            )
+          ) : null}
+        </button>
+      );
+    }
+
+    return (
+      <div
+        key={it.kot_batch_item_id}
+        draggable={draggable && !cooked && !cancelled}
+        onDragStart={() => draggable && setDragItemId(it.kot_batch_item_id)}
+        onDragEnd={() => {
+          setDragItemId(null);
+          setDropTargetKitchenId(null);
+        }}
+        className={cn(
+          "flex items-start gap-2 rounded-md px-1 py-1.5",
+          draggable && !cooked && !cancelled && "cursor-grab active:cursor-grabbing",
+          cooked && "opacity-60"
+        )}
+      >
+        {draggable && !cooked && !cancelled ? (
+          <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden />
+        ) : null}
+        <div className="min-w-0 flex-1">
+          <div
+            className={cn(
+              "flex flex-wrap items-center gap-2",
+              staffList ? "text-sm text-fg-white" : "text-xs text-fg-white"
+            )}
+          >
+            <span
+              className={cn(
+                "font-medium",
+                cancelled && "line-through text-fg-muted",
+                cooked && !staffList && "line-through text-fg-muted",
+                cooked && staffList && "text-fg-green"
+              )}
+            >
+              x{it.quantity} {it.item_name} ({it.variant_name})
+            </span>
+            {cooked && !staffList ? (
+              <span className="rounded bg-fg-green/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-fg-green">
+                Cooked ✓
+              </span>
+            ) : null}
+          </div>
+          {it.modifiers.map((m, mi) => (
+            <p
+              key={mi}
+              className={cn("ml-1 text-[11px]", cooked && staffList ? "text-fg-green/80" : "text-fg-muted")}
+            >
+              — {m.name} x{m.quantity}
+            </p>
+          ))}
+          {it.kitchen_note ? <p className="text-[11px] text-fg-yellow">NOTE: {it.kitchen_note}</p> : null}
+          {!staffList && !cooked && !cancelled ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="mt-1 h-7 px-2 text-xs"
+              onClick={() => void markCookedLegacy(it.kot_batch_item_id)}
+            >
+              ✓
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    );
   };
 
   if (loading) {
@@ -363,45 +578,104 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
     );
   }
 
-  // Sprint 28 — Kitchen Staff without a kitchen assignment get a dedicated empty
-  // state explaining the situation instead of an ambiguous "no orders" view.
   if (isKitchenStaff && assignedKitchenId == null) {
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-4 text-center text-fg-muted">
         <ChefHat className="h-16 w-16 opacity-50" aria-hidden />
-        <p className="text-base font-medium text-fg-white">No kitchen assigned</p>
+        <p className="text-base font-medium text-fg-white">No kitchen assigned to your account</p>
         <p className="max-w-md text-sm">
-          Your account is set as Kitchen Staff but has not been assigned to a kitchen yet. Please ask an admin or
-          manager to assign you to a kitchen in Settings → Business Configuration.
+          Please ask your admin to assign you to a kitchen from Business Configuration.
         </p>
       </div>
     );
   }
 
-  const activeKitchenLabel = (() => {
-    if (typeof selectedKitchenId === "number") {
-      const k = kitchens.find((x) => x.id === selectedKitchenId);
-      return k?.name ?? `Kitchen #${selectedKitchenId}`;
-    }
-    return "All Kitchens";
-  })();
+  const staffKitchen = visibleKitchens[0];
+  const staffTables =
+    staffKitchen?.tables.filter((tbl) => tableActionableItems(tbl).length > 0) ?? [];
+
+  if (isKitchenStaff && staffKitchen) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <header className="shrink-0 border-b border-bg-modal px-4 py-4 text-center">
+          <p className="text-xl font-bold text-fg-white">{staffKitchen.kitchen_name}</p>
+          {staffKitchen.floor_name ? <p className="text-sm text-fg-muted">{staffKitchen.floor_name}</p> : null}
+          <div className="mt-2 flex items-center justify-between text-sm">
+            <span className="font-medium text-accent">{staffKitchen.pending_count} items pending</span>
+            <span className="text-fg-muted">{timeLine}</span>
+          </div>
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+          {staffTables.length === 0 ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
+              <Check className="h-14 w-14 text-fg-green opacity-80" />
+              <p className="text-lg font-medium text-fg-white">All caught up</p>
+              <p className="text-sm text-fg-muted">Waiting for new orders…</p>
+            </div>
+          ) : (
+            <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 pb-2">
+              {staffTables.map((tbl) => {
+                const allCooked = tableAllCooked(tbl);
+                return (
+                  <div
+                    key={tbl.table_key}
+                    className={cn(
+                      "w-full rounded-xl border p-4 shadow-sm",
+                      allCooked ? "border-fg-green/50 bg-fg-green/15" : "border-bg-modal bg-bg-card"
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        "mb-3 flex items-start justify-between gap-2 border-b pb-2",
+                        allCooked ? "border-fg-green/30" : "border-bg-modal/60"
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <h3 className={cn("text-base font-bold", allCooked ? "text-fg-green" : "text-fg-white")}>
+                          {tbl.table_label}
+                          {allCooked ? " · Cooked" : ""}
+                        </h3>
+                        {tableFloorLabel(tbl) ? (
+                          <p className={cn("text-xs", allCooked ? "text-fg-green/80" : "text-fg-muted")}>
+                            {tableFloorLabel(tbl)}
+                          </p>
+                        ) : null}
+                      </div>
+                      <span
+                        className={cn(
+                          "shrink-0 text-sm font-medium",
+                          allCooked ? "text-fg-green" : "text-accent"
+                        )}
+                      >
+                        {formatRunningElapsed(tbl.sent_at, nowMs)}
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {tbl.items.map((it) => renderItemRow(it, false, true))}
+                    </div>
+                    <p className="mt-2 text-[11px] text-fg-muted">Tap each line to mark cooked. Tap again to undo.</p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <header className="mb-4 flex shrink-0 flex-col gap-1 rounded-xl border border-bg-modal bg-bg-card px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <header className="mb-3 shrink-0 rounded-xl border border-bg-modal bg-bg-card px-4 py-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h1 className="text-lg font-semibold text-fg-yellow">Kitchen Display</h1>
-            <p className="text-sm text-fg-muted">
-              {timeLine}
-              {isKitchenStaff ? (
-                <span className="ml-2 rounded bg-accent/15 px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-accent">
-                  {activeKitchenLabel}
-                </span>
-              ) : null}
+            <h1 className="text-lg font-bold text-fg-white">Kitchen Display</h1>
+            <p className="text-xs text-fg-muted">{timeLine}</p>
+            <p className="mt-1 text-xs text-fg-muted">
+              Items can be dragged between kitchens. Mark individual items as cooked when ready.
             </p>
           </div>
-          {!isKitchenStaff && kitchens.length > 0 ? (
+          {kitchenOptions.length > 0 ? (
             <label className="flex items-center gap-2 text-sm text-fg-muted">
               Showing:
               <select
@@ -413,7 +687,7 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
                 }}
               >
                 <option value="">All Kitchens</option>
-                {kitchens.map((k) => (
+                {kitchenOptions.map((k) => (
                   <option key={k.id} value={String(k.id)}>
                     {k.name}
                   </option>
@@ -422,131 +696,106 @@ export const KitchenView = ({ nowMs }: { nowMs: number }): JSX.Element => {
             </label>
           ) : null}
         </div>
-        <p className="mt-1 text-xs text-fg-muted">
-          After a KOT appears, tap <span className="text-fg-white/90">Mark in process</span> when the kitchen starts the order. Then tap{" "}
-          <span className="text-fg-white/90">Cooked — notify floor</span> next to each item once it is ready at the pass — only that item is
-          marked cooked. <span className="text-fg-white/90">Mark complete</span> (guest served / ready for billing) is done in Orders by
-          waiters or cashiers.
-        </p>
       </header>
-      {batches.length === 0 ? (
+
+      {adminDisplayKitchens.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-fg-muted">
           <ChefHat className="h-16 w-16 opacity-50" aria-hidden />
-          <p>No orders yet. Waiting for orders…</p>
+          <p>No active kitchens configured for this branch.</p>
         </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto pb-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {batches.map((b) => {
-            const customerLine =
-              b.order_type === "DINE_IN"
-                ? b.table_name ?? "Table"
-                : b.customer_name?.trim() || b.customer_phone || "Walk-in";
-            // Sprint 27 follow-up — per-batch flag (not order_status) so sibling
-            // batches under the same order are tracked independently.
-            const inProcess = Boolean(b.kitchen_started_at);
-            const hasActiveLines = kotBatchHasActionableKitchenLines(b.items);
-            const showMarkInProcess = hasActiveLines && !inProcess && !b.is_cancellation;
-            const canMarkLinesCooked = hasActiveLines && inProcess && !b.is_cancellation;
-            return (
-              <div
-                key={b.id}
-                className={`flex flex-col rounded-lg border border-bg-modal border-t-4 bg-bg-card ${kotAgeBorderClass(b.sent_at, nowMs)}`}
-              >
-                <div className="flex items-start justify-between gap-2 border-b border-bg-modal/50 px-3 py-2">
-                  <div className="flex flex-col gap-1">
-                    <span className="font-semibold text-fg-white">KOT #{b.kot_number}</span>
-                    {b.is_cancellation ? (
-                      <span className="w-fit rounded bg-fg-red/25 px-2 py-0.5 text-xs font-semibold uppercase text-fg-red">Cancellation</span>
-                    ) : null}
-                    {b.kitchen_name && (!isKitchenStaff || selectedKitchenId === "ALL") ? (
-                      <span className="w-fit rounded bg-accent/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent">
-                        {b.kitchen_name}
-                      </span>
-                    ) : null}
-                  </div>
-                  <span className={`rounded px-2 py-0.5 text-xs font-medium ${orderTypeBadgeClass(b.order_type)}`}>
-                    {formatOrderType(b.order_type)}
-                  </span>
+        <div
+          ref={cardsScrollRef}
+          className="flex h-full min-h-0 flex-1 flex-row gap-3 overflow-x-auto"
+        >
+          {adminDisplayKitchens.map((k) => (
+            <div
+              key={k.kitchen_id}
+              ref={(el) => {
+                if (el) {
+                  kitchenCardRefs.current.set(k.kitchen_id, el);
+                } else {
+                  kitchenCardRefs.current.delete(k.kitchen_id);
+                }
+              }}
+              className={cn(
+                "flex h-full w-[320px] shrink-0 flex-col rounded-lg border bg-bg-card",
+                dropTargetKitchenId === k.kitchen_id
+                  ? "border-[#7EC8E3] ring-2 ring-[#7EC8E3]/40"
+                  : "border-bg-modal"
+              )}
+              onDragOver={(e) => {
+                if (!canRedistribute || dragItemId == null) return;
+                e.preventDefault();
+                setDropTargetKitchenId(k.kitchen_id);
+              }}
+              onDragLeave={() => setDropTargetKitchenId(null)}
+              onDrop={(e) => {
+                e.preventDefault();
+                onDropOnKitchen(k.kitchen_id);
+              }}
+            >
+              <div className="shrink-0 border-b border-bg-modal px-3 py-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`h-2 w-2 rounded-full ${k.is_active ? "bg-fg-green" : "bg-fg-red"}`}
+                    aria-hidden
+                  />
+                  <h2 className="text-sm font-bold text-fg-white">{k.kitchen_name}</h2>
                 </div>
-                <div className="px-3 py-2">
-                  <p className="font-bold text-fg-white">{customerLine}</p>
-                  <p className="mt-1 text-sm text-accent">{formatRunningElapsed(b.sent_at, nowMs)}</p>
-                </div>
-                <div className="border-t border-bg-modal/50" />
-                <ul className="flex-1 space-y-2 px-3 py-2">
-                  {b.items.map((it, idx) => {
-                    const cancelled = Boolean(it.is_cancelled_line);
-                    const lineKey = it.order_item_id != null ? `oi-${it.order_item_id}` : `i-${idx}`;
-                    const itemCooked = Boolean(
-                      it.food_ready_notified_at || (it.order_item_id != null && optimisticCookedItemIds[it.order_item_id])
-                    );
-                    const canMarkThisItemCooked =
-                      canMarkLinesCooked && !cancelled && !itemCooked && it.order_item_id != null;
-                    return (
-                      <li key={lineKey} className={`text-sm ${cancelled ? "opacity-75" : ""}`}>
-                        <div className="flex flex-wrap items-baseline gap-2">
-                          <span className="shrink-0 font-semibold text-accent">x{it.quantity}</span>
-                          <span className={`text-fg-white ${cancelled ? "line-through" : ""}`}>
-                            {it.item_name} ({it.variant_name})
-                          </span>
-                          {cancelled ? (
-                            <span className="rounded bg-fg-muted/30 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-fg-muted">
-                              Cancelled
-                            </span>
-                          ) : null}
-                          {itemCooked && !cancelled ? (
-                            <span className="rounded bg-fg-green/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-fg-green">
-                              Cooked ✓
-                            </span>
-                          ) : null}
-                        </div>
-                        {it.modifiers.map((m, mi) => (
-                          <p key={mi} className={`ml-6 text-fg-muted ${cancelled ? "line-through" : ""}`}>
-                            — {m.name} x{m.quantity}
-                          </p>
-                        ))}
-                        {it.kitchen_note ? (
-                          <p className={`ml-6 text-sm text-fg-yellow ${cancelled ? "line-through" : ""}`}>NOTE: {it.kitchen_note}</p>
-                        ) : null}
-                        {canMarkThisItemCooked ? (
-                          <div className="ml-6 mt-1">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="secondary"
-                              className="h-7 px-2 text-xs"
-                              onClick={() => void markItemCooked(b.order_id, it.order_item_id!)}
-                            >
-                              Cooked — notify floor
-                            </Button>
-                          </div>
-                        ) : null}
-                      </li>
-                    );
-                  })}
-                </ul>
-                <div className="border-t border-bg-modal/50" />
-                <div className="flex flex-col gap-2 px-3 py-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs text-fg-muted">Order #{b.order_id}</span>
-                    {inProcess ? (
-                      <span className="rounded bg-fg-yellow/20 px-2 py-1 text-xs font-medium text-fg-yellow">In process</span>
-                    ) : null}
-                  </div>
-                  {showMarkInProcess ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="w-full bg-accent text-bg-page hover:brightness-110"
-                      onClick={() => void markBatchInProcess(b.order_id, b.id)}
-                    >
-                      Mark in process
-                    </Button>
-                  ) : null}
-                </div>
+                {k.floor_name ? <p className="text-[11px] text-fg-muted">{k.floor_name}</p> : null}
+                <p className="mt-1 text-xs font-medium text-accent">{k.pending_count} items pending</p>
               </div>
-            );
-          })}
+              <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+                {k.tables.filter((tbl) => tableActionableItems(tbl).length > 0).length === 0 ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-2 py-8 text-center">
+                    <Check className="h-10 w-10 text-fg-green opacity-80" aria-hidden />
+                    <p className="text-sm font-medium text-fg-white">All caught up</p>
+                    <p className="text-xs text-fg-muted">Waiting for new orders…</p>
+                  </div>
+                ) : (
+                  k.tables.map((tbl) => {
+                    if (tableActionableItems(tbl).length === 0) return null;
+                    const allCooked = tableAllCooked(tbl);
+                    return (
+                      <section
+                        key={tbl.table_key}
+                        className={cn(
+                          "mb-4 border-b pb-3 last:border-0",
+                          allCooked ? "border-fg-green/30" : "border-bg-modal/40"
+                        )}
+                      >
+                        <div className="mb-1.5 flex items-start justify-between gap-1">
+                          <div className="min-w-0">
+                            <h3
+                              className={cn(
+                                "text-xs font-bold",
+                                allCooked ? "text-fg-green" : "text-fg-white"
+                              )}
+                            >
+                              {tbl.table_label}
+                              {allCooked ? " · Cooked" : ""}
+                            </h3>
+                            {tableFloorLabel(tbl) ? (
+                              <p className={cn("text-[10px]", allCooked ? "text-fg-green/80" : "text-fg-muted")}>
+                                {tableFloorLabel(tbl)}
+                              </p>
+                            ) : null}
+                          </div>
+                          <span className={cn("shrink-0 text-[11px]", allCooked ? "text-fg-green" : "text-accent")}>
+                            {formatRunningElapsed(tbl.sent_at, nowMs)}
+                          </span>
+                        </div>
+                        <div className="space-y-0.5">
+                          {tbl.items.map((it) => renderItemRow(it, canRedistribute))}
+                        </div>
+                      </section>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

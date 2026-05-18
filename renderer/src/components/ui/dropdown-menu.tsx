@@ -12,7 +12,7 @@ const DropdownMenuContent = React.forwardRef<
     <DropdownMenuPrimitive.Content
       ref={ref}
       sideOffset={sideOffset}
-      className={cn("z-50 min-w-56 rounded-md border border-bg-modal bg-bg-card p-2 text-fg-white shadow-xl", className)}
+      className={cn("z-50 min-w-56 rounded-md border border-line bg-bg-card p-2 text-fg-white shadow-xl", className)}
       {...props}
     />
   </DropdownMenuPrimitive.Portal>

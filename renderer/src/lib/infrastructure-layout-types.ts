@@ -24,6 +24,7 @@ export type LayoutBanquet = {
   canvas_y: number;
   canvas_width: number;
   canvas_height: number;
+  is_active: boolean;
   status: string;
   active_booking: {
     id: number;

@@ -208,13 +208,28 @@ export const OrderDetailPanel = ({
     setLoading(true);
     try {
       const d = await apiGet<OrderDetailResponse>(`/api/orders/${orderId}`, token);
+      const activeLines = d.order_items.filter((it) => !it.is_cancelled);
+      if (
+        mode === "active" &&
+        d.order.status === "PENDING" &&
+        activeLines.length === 0 &&
+        d.kot_batches.length === 0
+      ) {
+        try {
+          await apiPost(`/api/orders/${orderId}/discard-empty`, {}, token);
+        } catch {
+          // best-effort
+        }
+        onBack();
+        return;
+      }
       setData(d);
     } catch (e) {
       showError(e instanceof ApiError ? e.message : "Could not load order.");
     } finally {
       setLoading(false);
     }
-  }, [orderId, token, showError]);
+  }, [orderId, token, mode, onBack, showError]);
 
   useEffect(() => {
     void load();

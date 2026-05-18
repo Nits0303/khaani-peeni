@@ -65,7 +65,7 @@ const roleBadge = (role: string): string => {
   if (role === "Cashier") return "border border-fg-blue/40 bg-fg-blue/15 text-fg-blue";
   if (role === "Waiter") return "border border-fg-green/40 bg-fg-green/15 text-fg-green";
   if (role === "Kitchen Staff") return "border border-fg-yellow/40 bg-fg-yellow/15 text-fg-yellow";
-  return "border border-bg-modal bg-bg-modal/50 text-fg-muted";
+  return "border border-line bg-bg-modal/50 text-fg-muted";
 };
 
 export const MarkAttendanceSection = (): JSX.Element => {
@@ -170,7 +170,7 @@ export const MarkAttendanceSection = (): JSX.Element => {
       title="Mark Attendance"
       description="Daily roll call. Tap each staff card who showed up today."
     >
-      <div className="rounded-xl border border-bg-modal bg-bg-card p-5">
+      <div className="rounded-xl border border-line bg-bg-card p-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <p className="text-2xl font-semibold text-fg-white">{todayLabel || "—"}</p>
@@ -203,7 +203,7 @@ export const MarkAttendanceSection = (): JSX.Element => {
                     data-mark-card="1"
                     onClick={() => handleCardClick(item)}
                     className={cn(
-                      "flex w-full flex-col items-start gap-2 rounded-lg border border-bg-modal px-4 py-4 text-left transition-colors",
+                      "flex w-full flex-col items-start gap-2 rounded-lg border border-line px-4 py-4 text-left transition-colors",
                       tint ? `${tint.bg} ${tint.ring}` : "bg-bg-card hover:border-fg-white/20",
                     )}
                     title={tint ? `Marked ${tint.title}` : "Tap to mark Present"}
@@ -228,7 +228,7 @@ export const MarkAttendanceSection = (): JSX.Element => {
                   {open ? (
                     <div
                       data-mark-popover="1"
-                      className="absolute left-1/2 top-full z-30 mt-2 flex min-w-[220px] -translate-x-1/2 flex-col gap-2 rounded-lg border border-bg-modal bg-bg-card p-3 shadow-xl"
+                      className="absolute left-1/2 top-full z-30 mt-2 flex min-w-[220px] -translate-x-1/2 flex-col gap-2 rounded-lg border border-line bg-bg-card p-3 shadow-xl"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <p className="text-xs text-fg-muted">Change {item.name}'s status</p>

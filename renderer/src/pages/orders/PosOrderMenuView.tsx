@@ -427,7 +427,7 @@ export const PosOrderMenuView = ({
               <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
                 <p className="max-w-md text-fg-white">No menu items are available for this table.</p>
                 <p className="max-w-md text-sm text-fg-muted">
-                  In Floor-Locked kitchen mode, only items assigned to a kitchen on this table&apos;s floor appear
+                  In Floor Mode, only items assigned to a kitchen on this table&apos;s floor appear
                   here. Assign items to that kitchen in Menu, or link a kitchen to this floor in Settings → Business
                   configuration.
                 </p>

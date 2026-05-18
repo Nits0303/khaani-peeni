@@ -5,9 +5,10 @@ import { getDb } from "../db";
 import {
   banquets,
   banquetBookings,
-  branchKitchenConfig,
   floors,
+  kitchenConfig,
   kitchens,
+  items,
   mergedTableMembers,
   mergedTables,
   orders,
@@ -15,6 +16,7 @@ import {
   restaurantTables,
   sections,
 } from "../db/schema";
+import { orderHasPersistedLines } from "../lib/order-has-persisted-lines";
 import { insertAuditLog } from "../lib/audit-log";
 import { sendError, sendSuccess } from "../lib/api-response";
 import { getConnectivitySnapshot } from "../lib/connectivity-state";
@@ -30,11 +32,6 @@ const router = Router();
 const getUserId = (req: Request): number | null => {
   const raw = req.auth?.sub ? Number.parseInt(req.auth.sub, 10) : NaN;
   return Number.isFinite(raw) ? raw : null;
-};
-
-const orderHasPersistedLines = (db: ReturnType<typeof getDb>, orderId: number): boolean => {
-  const { total_paise, line_count } = orderTotalsSummary(db, orderId);
-  return typeof line_count === "number" ? line_count > 0 : total_paise > 0;
 };
 
 const tableCanvasStatus = (
@@ -115,6 +112,10 @@ router.get("/layout", (req, res) => {
     return;
   }
   const branchId = activeBranch.id;
+  const includeInactive =
+    req.query.include_inactive === "1" ||
+    req.query.include_inactive === "true" ||
+    req.query.include_inactive === "yes";
   const db = getDb();
   const outlet = db.select().from(outletConfig).limit(1).get();
   const serviceDate = outletLocalDateString(outlet?.timezone || "UTC");
@@ -163,19 +164,17 @@ router.get("/layout", (req, res) => {
         .limit(1)
         .get();
       if (!hasKitchen) {
-        const cfgRow = db.select().from(branchKitchenConfig).where(eq(branchKitchenConfig.branchId, branchId)).get();
+        const cfgRow = db.select().from(kitchenConfig).where(eq(kitchenConfig.branchId, branchId)).get();
         if (!cfgRow) {
-          db.insert(branchKitchenConfig).values({ branchId, mode: "SINGULAR" }).run();
+          db.insert(kitchenConfig).values({ branchId, routingMode: "SINGULAR" }).run();
         }
         db.insert(kitchens)
           .values({
             branchId,
             name: "Main Kitchen",
-            mode: "SINGULAR",
             floorId: createdFloor.id,
             isActive: 1,
             isMain: 1,
-            pendingSingularActivation: 0,
             deactivatedByModeSwitch: 0,
           })
           .run();
@@ -299,22 +298,24 @@ router.get("/layout", (req, res) => {
       .all();
 
     const sectionsOut = sectionRows.map((s) => {
+      const tableConds = [eq(restaurantTables.sectionId, s.id), eq(restaurantTables.branchId, branchId)];
+      if (!includeInactive) {
+        tableConds.push(eq(restaurantTables.isActive, 1));
+      }
       const tableRows = db
         .select()
         .from(restaurantTables)
-        .where(
-          and(
-            eq(restaurantTables.sectionId, s.id),
-            eq(restaurantTables.branchId, branchId),
-            eq(restaurantTables.isActive, 1)
-          )
-        )
+        .where(and(...tableConds))
         .orderBy(asc(restaurantTables.id))
         .all();
+      const banquetConds = [eq(banquets.sectionId, s.id), eq(banquets.branchId, branchId)];
+      if (!includeInactive) {
+        banquetConds.push(eq(banquets.isActive, 1));
+      }
       const banquetRows = db
         .select()
         .from(banquets)
-        .where(and(eq(banquets.sectionId, s.id), eq(banquets.branchId, branchId), eq(banquets.isActive, 1)))
+        .where(and(...banquetConds))
         .orderBy(asc(banquets.id))
         .all();
 
@@ -380,6 +381,7 @@ router.get("/layout", (req, res) => {
           canvas_y: b.canvasY,
           canvas_width: b.canvasWidth,
           canvas_height: b.canvasHeight,
+          is_active: Boolean(b.isActive),
           status: b.status,
           active_booking: booking
             ? {
@@ -955,6 +957,161 @@ router.delete("/floors/:id", (req, res) => {
   sendSuccess(res, { ok: true });
 });
 
+/** Enable/disable a floor and cascade to its sections, tables, banquets, and kitchens. */
+router.patch("/floors/:id/active", (req, res) => {
+  if (!checkPermission(req, res, "CAN_CONFIGURE_SETTINGS")) {
+    return;
+  }
+  const userId = getUserId(req);
+  if (userId === null) {
+    sendError(res, 401, "AUTH_REQUIRED", "Invalid session.");
+    return;
+  }
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isInteger(id)) {
+    sendError(res, 400, "INVALID_ID", "Invalid floor id.");
+    return;
+  }
+  const activeBranch = req.branch;
+  if (!activeBranch) {
+    sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Select a branch to access this module.");
+    return;
+  }
+  const branchId = activeBranch.id;
+  const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+  const enable = body.is_active === true || body.is_active === 1 || body.is_active === "1";
+  const disable = body.is_active === false || body.is_active === 0 || body.is_active === "0";
+  if (!enable && !disable) {
+    sendError(res, 400, "VALIDATION_ERROR", "is_active boolean required.");
+    return;
+  }
+  const nextActive = enable ? 1 : 0;
+
+  const db = getDb();
+  const cur = db.select().from(floors).where(and(eq(floors.id, id), eq(floors.branchId, branchId))).get();
+  if (!cur) {
+    sendError(res, 404, "NOT_FOUND", "Floor not found.");
+    return;
+  }
+  if ((cur.isDefault ?? 0) === 1 && nextActive === 0) {
+    sendError(res, 400, "DEFAULT_FLOOR_PROTECTED", "The default floor cannot be disabled.");
+    return;
+  }
+  if (cur.isActive === nextActive) {
+    sendSuccess(res, { id, is_active: Boolean(nextActive) });
+    return;
+  }
+
+  const outlet = db.select().from(outletConfig).limit(1).get();
+  const serviceDate = outletLocalDateString(outlet?.timezone || "UTC");
+
+  if (nextActive === 0) {
+    const floorTableIds = db
+      .select({ id: restaurantTables.id })
+      .from(restaurantTables)
+      .where(and(eq(restaurantTables.floorId, id), eq(restaurantTables.branchId, branchId)))
+      .all()
+      .map((r) => r.id);
+    if (floorTableIds.length > 0) {
+      const blocking = db
+        .select({ id: orders.id })
+        .from(orders)
+        .where(
+          and(
+            eq(orders.branchId, branchId),
+            eq(orders.serviceDate, serviceDate),
+            inArray(orders.status, ["PENDING", "IN_PROCESS", "COMPLETED"]),
+            inArray(orders.tableId, floorTableIds)
+          )
+        )
+        .all()
+        .filter((o) => orderHasPersistedLines(db, o.id));
+      if (blocking.length > 0) {
+        sendError(
+          res,
+          400,
+          "FLOOR_HAS_ACTIVE_ORDERS",
+          "Cannot disable this floor while it has active orders. Complete or cancel those orders first."
+        );
+        return;
+      }
+    }
+  }
+
+  const now = new Date().toISOString();
+  const kitchenRows = db
+    .select()
+    .from(kitchens)
+    .where(and(eq(kitchens.floorId, id), eq(kitchens.branchId, branchId)))
+    .all();
+
+  try {
+    db.transaction((tx) => {
+      tx.update(floors).set({ isActive: nextActive, updatedAt: now }).where(eq(floors.id, id)).run();
+      tx.update(sections)
+        .set({ isActive: nextActive, updatedAt: now })
+        .where(and(eq(sections.floorId, id), eq(sections.branchId, branchId)))
+        .run();
+      tx.update(restaurantTables)
+        .set({ isActive: nextActive })
+        .where(and(eq(restaurantTables.floorId, id), eq(restaurantTables.branchId, branchId)))
+        .run();
+      tx.update(banquets)
+        .set({ isActive: nextActive, updatedAt: now })
+        .where(and(eq(banquets.floorId, id), eq(banquets.branchId, branchId)))
+        .run();
+
+      for (const k of kitchenRows) {
+        if (k.isMain === 1) {
+          continue;
+        }
+        if (nextActive === 0) {
+          if (k.isActive === 1) {
+            tx.update(kitchens)
+              .set({ isActive: 0, fallbackKitchenId: null, updatedAt: now })
+              .where(and(eq(kitchens.id, k.id), eq(kitchens.branchId, branchId)))
+              .run();
+            tx.update(items)
+              .set({ isActive: 0, deactivatedWithKitchen: 1, updatedAt: now })
+              .where(and(eq(items.branchId, branchId), eq(items.kitchenId, k.id)))
+              .run();
+          }
+        } else if (k.isActive === 0) {
+          tx.update(kitchens)
+            .set({ isActive: 1, updatedAt: now })
+            .where(and(eq(kitchens.id, k.id), eq(kitchens.branchId, branchId)))
+            .run();
+          tx.update(items)
+            .set({ isActive: 1, deactivatedWithKitchen: 0, updatedAt: now })
+            .where(
+              and(
+                eq(items.branchId, branchId),
+                eq(items.kitchenId, k.id),
+                eq(items.deactivatedWithKitchen, 1)
+              )
+            )
+            .run();
+        }
+      }
+    });
+  } catch (e) {
+    console.error("[infrastructure/floors/active]", e);
+    sendError(res, 500, "UPDATE_FAILED", "Could not update floor status.");
+    return;
+  }
+
+  insertAuditLog({
+    userId,
+    action: nextActive === 1 ? "FLOOR_ENABLED" : "FLOOR_DISABLED",
+    entityType: "floor",
+    entityId: id,
+    oldValue: { is_active: Boolean(cur.isActive) },
+    newValue: { is_active: Boolean(nextActive) },
+  });
+  emitInfrastructureUpdated({});
+  sendSuccess(res, { id, is_active: Boolean(nextActive) });
+});
+
 router.post("/sections", (req, res) => {
   if (!checkPermission(req, res, "CAN_CONFIGURE_SETTINGS")) {
     return;
@@ -1455,8 +1612,24 @@ router.delete("/banquets/:id", (req, res) => {
   const branchId = activeBranch.id;
   const db = getDb();
   const cur = db.select().from(banquets).where(and(eq(banquets.id, id), eq(banquets.branchId, branchId))).get();
-  if (!cur || !cur.isActive) {
+  if (!cur) {
     sendError(res, 404, "NOT_FOUND", "Banquet not found.");
+    return;
+  }
+  if (cur.isActive === 0) {
+    const hasBooking = db
+      .select({ id: banquetBookings.id })
+      .from(banquetBookings)
+      .where(eq(banquetBookings.banquetId, id))
+      .limit(1)
+      .get();
+    if (hasBooking) {
+      sendError(res, 409, "HAS_HISTORY", "This removed banquet still has booking history and cannot be purged.");
+      return;
+    }
+    db.delete(banquets).where(and(eq(banquets.id, id), eq(banquets.branchId, branchId))).run();
+    emitInfrastructureUpdated({ banquet_id: id, deleted: true, branch_id: branchId, purged: true });
+    sendSuccess(res, { ok: true, purged: true });
     return;
   }
   db

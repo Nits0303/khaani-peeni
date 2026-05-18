@@ -1,19 +1,30 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Circle, Group, Layer, Line, Rect, Stage, Text } from "react-konva";
 import type { KonvaEventObject } from "konva/lib/Node";
 import Konva from "konva";
 import { computeFitToContent } from "@renderer/lib/compute-fit-to-content";
 import type { LayoutBanquet, LayoutFloor, LayoutTable, TableCanvasStatus } from "@renderer/lib/infrastructure-layout-types";
+import {
+  applyBanquetResizeDelta,
+  banquetResizeCursor,
+  hitBanquetResizeEdge,
+  type BanquetGeom,
+  type BanquetResizeEdge,
+} from "@renderer/lib/banquet-resize";
 import { chairColorForStatus, tableFillForStatus } from "@renderer/lib/infrastructure-layout-types";
 
 const BG = "#F2F0EE";
 type BanquetBookingWindow = { start_time: string; end_time: string };
 const collectLayoutFitRects = (
-  fl: LayoutFloor
+  fl: LayoutFloor,
+  opts?: { activeOnly?: boolean }
 ): Array<{ canvas_x: number; canvas_y: number; canvas_width: number; canvas_height: number }> => {
   const out: Array<{ canvas_x: number; canvas_y: number; canvas_width: number; canvas_height: number }> = [];
   for (const s of fl.sections) {
     for (const t of s.tables) {
+      if (opts?.activeOnly && !t.is_active) {
+        continue;
+      }
       out.push({
         canvas_x: t.canvas_x,
         canvas_y: t.canvas_y,
@@ -22,6 +33,9 @@ const collectLayoutFitRects = (
       });
     }
     for (const b of s.banquets) {
+      if (opts?.activeOnly && b.is_active === false) {
+        continue;
+      }
       out.push({
         canvas_x: b.canvas_x,
         canvas_y: b.canvas_y,
@@ -157,10 +171,20 @@ const TableShape = ({
     applyCursor(e, "");
     if (reservationLabel && onReservationHover) onReservationHover(null);
   };
+  const groupRef = useRef<Konva.Group>(null);
   const w = t.canvas_width;
   const h = t.canvas_height;
   const seats = Math.min(16, Math.max(1, t.seat_count));
   const label = (t.name ?? "").replace(/^Table\s+/i, "").trim() || t.name;
+  const inactiveGhost = editable && !t.is_active;
+
+  useLayoutEffect(() => {
+    const node = groupRef.current;
+    if (!node) {
+      return;
+    }
+    node.position({ x: t.canvas_x, y: t.canvas_y });
+  }, [t.canvas_x, t.canvas_y, editable]);
 
   const chairs: JSX.Element[] = [];
   const chairRadius = 6;
@@ -182,11 +206,13 @@ const TableShape = ({
     addRing(cx, cy, r + pad + chairRadius, seats);
     return (
       <Group
+        ref={groupRef}
         x={t.canvas_x}
         y={t.canvas_y}
-        draggable={editable}
+        opacity={inactiveGhost ? 0.38 : 1}
+        draggable={editable && t.is_active}
         dragBoundFunc={(p) => {
-          if (!editable || !bounds) {
+          if (!editable || !bounds || !t.is_active) {
             return p;
           }
           const minX = bounds.x;
@@ -199,7 +225,7 @@ const TableShape = ({
           };
         }}
         onDragEnd={(e) => {
-          if (!editable) {
+          if (!editable || !t.is_active) {
             return;
           }
           onMove?.(t.id, { x: e.target.x(), y: e.target.y() });
@@ -293,11 +319,13 @@ const TableShape = ({
 
   return (
     <Group
+      ref={groupRef}
       x={t.canvas_x}
       y={t.canvas_y}
-      draggable={editable}
+      opacity={inactiveGhost ? 0.38 : 1}
+      draggable={editable && t.is_active}
       dragBoundFunc={(p) => {
-        if (!editable || !bounds) {
+        if (!editable || !bounds || !t.is_active) {
           return p;
         }
         const minX = bounds.x;
@@ -310,7 +338,7 @@ const TableShape = ({
         };
       }}
       onDragEnd={(e) => {
-        if (!editable) {
+        if (!editable || !t.is_active) {
           return;
         }
         onMove?.(t.id, { x: e.target.x(), y: e.target.y() });
@@ -379,11 +407,20 @@ const TableShape = ({
   );
 };
 
+const pointerToBanquetLocal = (group: Konva.Group, stage: Konva.Stage): { x: number; y: number } | null => {
+  const pos = stage.getPointerPosition();
+  if (!pos) {
+    return null;
+  }
+  const t = group.getAbsoluteTransform().copy();
+  t.invert();
+  return t.point(pos);
+};
+
 const BanquetCard = ({
   b,
   onSelect,
   editable = false,
-  selected = false,
   onMove,
   onResize,
   onCalendarClick,
@@ -391,7 +428,6 @@ const BanquetCard = ({
   b: LayoutBanquet;
   onSelect?: (id: number) => void;
   editable?: boolean;
-  selected?: boolean;
   onMove?: (id: number, pos: { x: number; y: number }) => void;
   onResize?: (id: number, next: { x: number; y: number; width: number; height: number }) => void;
   onCalendarClick?: (id: number) => void;
@@ -404,33 +440,238 @@ const BanquetCard = ({
         : b.status === "active"
           ? "#C03030"
           : "#555555";
-  const w = b.canvas_width;
-  const h = b.canvas_height;
   const minW = 240;
   const minH = 160;
+
+  const groupRef = useRef<Konva.Group>(null);
+  const geomRef = useRef<BanquetGeom>({ x: b.canvas_x, y: b.canvas_y, w: b.canvas_width, h: b.canvas_height });
+  const resizeSessionRef = useRef<{
+    edge: BanquetResizeEdge;
+    startGeom: BanquetGeom;
+    startPointer: { x: number; y: number };
+  } | null>(null);
+  const skipClickRef = useRef(false);
+  const hoverEdgeRef = useRef<BanquetResizeEdge | null>(null);
+  const [hovered, setHovered] = useState(false);
+  const [resizing, setResizing] = useState(false);
+  const [previewGeom, setPreviewGeom] = useState<BanquetGeom | null>(null);
+
+  const geom = previewGeom ?? {
+    x: b.canvas_x,
+    y: b.canvas_y,
+    w: b.canvas_width,
+    h: b.canvas_height,
+  };
+  const banquetActive = b.is_active !== false;
+  const inactiveGhost = editable && !banquetActive;
+
+  useEffect(() => {
+    geomRef.current = { x: b.canvas_x, y: b.canvas_y, w: b.canvas_width, h: b.canvas_height };
+    setPreviewGeom(null);
+  }, [b.canvas_x, b.canvas_y, b.canvas_width, b.canvas_height]);
+
+  useLayoutEffect(() => {
+    const node = groupRef.current;
+    if (!node || previewGeom) {
+      return;
+    }
+    node.position({ x: b.canvas_x, y: b.canvas_y });
+  }, [b.canvas_x, b.canvas_y, previewGeom]);
+
+  const setStageCursor = (stage: Konva.Stage | null | undefined, cursor: string): void => {
+    const container = stage?.container();
+    if (container) {
+      container.style.cursor = cursor;
+    }
+  };
+
+  const commitResize = useCallback((): void => {
+    const g = geomRef.current;
+    onResize?.(b.id, { x: g.x, y: g.y, width: g.w, height: g.h });
+    resizeSessionRef.current = null;
+    setPreviewGeom(null);
+    setResizing(false);
+    skipClickRef.current = true;
+  }, [b.id, onResize]);
+
+  useEffect(() => {
+    if (!resizing) {
+      return;
+    }
+    const stage = groupRef.current?.getStage();
+    const group = groupRef.current;
+    if (!stage || !group) {
+      return;
+    }
+
+    const onMove = (): void => {
+      const session = resizeSessionRef.current;
+      if (!session) {
+        return;
+      }
+      const local = pointerToBanquetLocal(group, stage);
+      if (!local) {
+        return;
+      }
+      const dx = local.x - session.startPointer.x;
+      const dy = local.y - session.startPointer.y;
+      const next = applyBanquetResizeDelta(session.edge, session.startGeom, dx, dy, minW, minH);
+      geomRef.current = next;
+      setPreviewGeom(next);
+    };
+
+    const onUp = (): void => {
+      if (resizeSessionRef.current) {
+        commitResize();
+      }
+      setStageCursor(stage, "");
+    };
+
+    stage.on("mousemove", onMove);
+    stage.on("mouseup", onUp);
+    stage.on("mouseleave", onUp);
+    return () => {
+      stage.off("mousemove", onMove);
+      stage.off("mouseup", onUp);
+      stage.off("mouseleave", onUp);
+    };
+  }, [resizing, commitResize, minW, minH]);
+
+  const updateHoverEdge = (e: KonvaEventObject<MouseEvent>): void => {
+    if (!editable) {
+      return;
+    }
+    const group = groupRef.current;
+    const stage = e.target.getStage();
+    if (!group || !stage) {
+      return;
+    }
+    const local = pointerToBanquetLocal(group, stage);
+    if (!local) {
+      return;
+    }
+    const g = geomRef.current;
+    const edge = hitBanquetResizeEdge(local.x, local.y, g.w, g.h);
+    hoverEdgeRef.current = edge;
+    if (resizing) {
+      return;
+    }
+    if (edge) {
+      setStageCursor(stage, banquetResizeCursor(edge));
+    } else {
+      setStageCursor(stage, editable ? "move" : "");
+    }
+  };
+
+  const w = geom.w;
+  const h = geom.h;
+  const showEditChrome = editable && banquetActive && (hovered || resizing);
+
+  const beginResizeDrag = (e: KonvaEventObject<MouseEvent>): void => {
+    const group = groupRef.current;
+    const stage = e.target.getStage();
+    if (!group || !stage) {
+      return;
+    }
+    const local = pointerToBanquetLocal(group, stage);
+    if (!local) {
+      return;
+    }
+    const g = geomRef.current;
+    const edge = hitBanquetResizeEdge(local.x, local.y, g.w, g.h);
+    if (!edge) {
+      return;
+    }
+    e.cancelBubble = true;
+    resizeSessionRef.current = {
+      edge,
+      startGeom: { ...g },
+      startPointer: local,
+    };
+    setResizing(true);
+    setStageCursor(stage, banquetResizeCursor(edge));
+  };
+
   return (
     <Group
-      x={b.canvas_x}
-      y={b.canvas_y}
-      draggable={editable}
+      ref={groupRef}
+      x={geom.x}
+      y={geom.y}
+      opacity={inactiveGhost ? 0.38 : 1}
+      draggable={editable && banquetActive && !resizing}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => {
+        setHovered(false);
+        hoverEdgeRef.current = null;
+        if (!resizing) {
+          setStageCursor(groupRef.current?.getStage(), "");
+        }
+      }}
+      onDragStart={(e) => {
+        if (hoverEdgeRef.current) {
+          e.cancelBubble = true;
+          e.currentTarget.stopDrag();
+        }
+      }}
       onDragEnd={(e) => {
-        if (!editable) {
+        if (!editable || !banquetActive) {
           return;
         }
-        console.info("[infra-canvas] banquet moved", { banquetId: b.id, x: e.target.x(), y: e.target.y() });
-        onMove?.(b.id, { x: e.target.x(), y: e.target.y() });
+        const nx = e.target.x();
+        const ny = e.target.y();
+        geomRef.current = { ...geomRef.current, x: nx, y: ny };
+        setPreviewGeom(null);
+        onMove?.(b.id, { x: nx, y: ny });
       }}
       onClick={(e: KonvaEventObject<MouseEvent>) => {
+        if (skipClickRef.current) {
+          skipClickRef.current = false;
+          return;
+        }
+        if (resizeSessionRef.current) {
+          return;
+        }
         e.cancelBubble = true;
         onSelect?.(b.id);
       }}
     >
-      <Rect x={0} y={0} width={w} height={h} cornerRadius={10} fill={fill} stroke="#222" strokeWidth={1} />
-      <Text x={16} y={h / 2 - 20} width={Math.max(40, w - 32)} align="center" text={b.name} fontSize={30} fontStyle="bold" fill="rgba(#111111)" />
-      <Text x={16} y={h / 2 + 10} width={Math.max(40, w - 32)} align="center" text={`Cap. ${b.capacity}`} fontSize={18} fill="rgba(2, 9, 5, 0.75)" />
+      <Rect
+        x={0}
+        y={0}
+        width={w}
+        height={h}
+        cornerRadius={10}
+        fill={fill}
+        stroke="#222"
+        strokeWidth={1}
+        onMouseMove={editable && banquetActive ? updateHoverEdge : undefined}
+        onMouseDown={editable && banquetActive ? beginResizeDrag : undefined}
+      />
+      <Text
+        x={16}
+        y={h / 2 - 20}
+        width={Math.max(40, w - 32)}
+        align="center"
+        text={b.name}
+        fontSize={30}
+        fontStyle="bold"
+        fill="#111111"
+        listening={!editable}
+      />
+      <Text
+        x={16}
+        y={h / 2 + 10}
+        width={Math.max(40, w - 32)}
+        align="center"
+        text={`Cap. ${b.capacity}`}
+        fontSize={18}
+        fill="rgba(2, 9, 5, 0.75)"
+        listening={!editable}
+      />
       <Group
         x={w - 28}
         y={8}
+        listening={!editable}
         onClick={(e: KonvaEventObject<MouseEvent>) => {
           e.cancelBubble = true;
           if (!editable) {
@@ -439,58 +680,34 @@ const BanquetCard = ({
         }}
       >
         <Rect width={20} height={20} cornerRadius={3} fill="rgba(255,255,255,0.15)" stroke="rgba(255,255,255,0.7)" strokeWidth={1} />
-        <Text x={5} y={4} text="📅" fontSize={10} />
+        <Text x={5} y={4} text="📅" fontSize={10} listening={false} />
       </Group>
-      {editable && selected ? (
-        <>
-          <Rect x={w - 8} y={h / 2 - 16} width={8} height={32} fill="#d24343cf" draggable onDragMove={(e) => {
-            const nextW = Math.max(minW, e.target.x() + 8);
-            e.target.position({ x: nextW - 8, y: h / 2 - 16 });
-            onResize?.(b.id, { x: b.canvas_x, y: b.canvas_y, width: nextW, height: h });
-          }} onDragEnd={(e) => {
-            const nextW = Math.max(minW, e.target.x() + 8);
-            onResize?.(b.id, { x: b.canvas_x, y: b.canvas_y, width: nextW, height: h });
-          }} />
-          <Rect x={w / 2 - 16} y={h - 8} width={32} height={8} fill="#d24343cf" draggable onDragMove={(e) => {
-            const nextH = Math.max(minH, e.target.y() + 8);
-            e.target.position({ x: w / 2 - 16, y: nextH - 8 });
-            onResize?.(b.id, { x: b.canvas_x, y: b.canvas_y, width: w, height: nextH });
-          }} onDragEnd={(e) => {
-            const nextH = Math.max(minH, e.target.y() + 8);
-            onResize?.(b.id, { x: b.canvas_x, y: b.canvas_y, width: w, height: nextH });
-          }} />
-          <Rect x={0} y={h / 2 - 16} width={8} height={32} fill="#d24343cf" draggable onDragMove={(e) => {
-            const leftX = Math.min(w - minW, Math.max(0, e.target.x()));
-            const nextX = b.canvas_x + leftX;
-            const nextW = Math.max(minW, w - leftX);
-            e.target.position({ x: 0, y: h / 2 - 16 });
-            onResize?.(b.id, { x: nextX, y: b.canvas_y, width: nextW, height: h });
-          }} onDragEnd={(e) => {
-            const leftX = Math.min(w - minW, Math.max(0, e.target.x()));
-            const nextX = b.canvas_x + leftX;
-            const nextW = Math.max(minW, w - leftX);
-            onResize?.(b.id, { x: nextX, y: b.canvas_y, width: nextW, height: h });
-          }} />
-          <Rect x={w / 2 - 16} y={0} width={32} height={8} fill="#d24343cf" draggable onDragMove={(e) => {
-            const topY = Math.min(h - minH, Math.max(0, e.target.y()));
-            const nextY = b.canvas_y + topY;
-            const nextH = Math.max(minH, h - topY);
-            e.target.position({ x: w / 2 - 16, y: 0 });
-            onResize?.(b.id, { x: b.canvas_x, y: nextY, width: w, height: nextH });
-          }} onDragEnd={(e) => {
-            const topY = Math.min(h - minH, Math.max(0, e.target.y()));
-            const nextY = b.canvas_y + topY;
-            const nextH = Math.max(minH, h - topY);
-            onResize?.(b.id, { x: b.canvas_x, y: nextY, width: w, height: nextH });
-          }} />
-        </>
+      {showEditChrome ? (
+        <Rect
+          x={0}
+          y={0}
+          width={w}
+          height={h}
+          cornerRadius={10}
+          stroke="#d24343cf"
+          strokeWidth={2}
+          listening={false}
+        />
       ) : null}
     </Group>
   );
 };
 
+export type FloorPlanViewport = {
+  scale: number;
+  x: number;
+  y: number;
+};
+
 export type FloorPlanStageHandle = {
   getViewport: () => { zoom: number; panX: number; panY: number };
+  /** Map viewport client coordinates to layout world space (for palette drag-and-drop). */
+  clientToWorld: (clientX: number, clientY: number) => { x: number; y: number } | null;
 };
 
 export type FloorPlanStageProps = {
@@ -539,6 +756,14 @@ export type FloorPlanStageProps = {
   transferMode?: boolean;
   transferSourceId?: number | null;
   transferSelectableIds?: Set<number>;
+  /** When true, ignore `saved_zoom` / pan on the floor object (Orders uses its own viewport). */
+  disableSavedViewport?: boolean;
+  /** Orders: restore a user-saved viewport from localStorage instead of auto-fit. */
+  initialViewport?: FloorPlanViewport;
+  /** Fired after user-initiated pan/zoom settles — not during programmatic viewport changes. */
+  onViewportChange?: (viewport: FloorPlanViewport) => void;
+  /** Fired when the user clicks Reset view (e.g. clear Orders localStorage). */
+  onResetView?: () => void;
 };
 
 export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStageProps>(function FloorPlanStage(
@@ -567,6 +792,10 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
     transferMode = false,
     transferSourceId = null,
     transferSelectableIds,
+    disableSavedViewport = false,
+    initialViewport,
+    onViewportChange,
+    onResetView,
   },
   ref
 ) {
@@ -595,6 +824,9 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
   });
 
   const viewportTweenRef = useRef<Konva.Tween | null>(null);
+  const suppressViewportNotifyRef = useRef(false);
+  const viewportFloorAppliedRef = useRef<number | null>(null);
+  const wheelNotifyTimerRef = useRef<number | null>(null);
   const floorRef = useRef(floor);
   floorRef.current = floor;
   const scaleRef = useRef(scale);
@@ -602,11 +834,36 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
   scaleRef.current = scale;
   posRef.current = pos;
 
+  const notifyViewportChange = useCallback((): void => {
+    if (suppressViewportNotifyRef.current || !onViewportChange) {
+      return;
+    }
+    onViewportChange({
+      scale: scaleRef.current,
+      x: posRef.current.x,
+      y: posRef.current.y,
+    });
+  }, [onViewportChange]);
+
+  const applyViewportInstant = useCallback((viewport: FloorPlanViewport): void => {
+    suppressViewportNotifyRef.current = true;
+    setScale(viewport.scale);
+    setPos({ x: viewport.x, y: viewport.y });
+    requestAnimationFrame(() => {
+      suppressViewportNotifyRef.current = false;
+    });
+  }, []);
+
   const destroyViewportTween = useCallback((): void => {
-    if (viewportTweenRef.current) {
-      viewportTweenRef.current.finish();
-      viewportTweenRef.current.destroy();
-      viewportTweenRef.current = null;
+    const tween = viewportTweenRef.current;
+    viewportTweenRef.current = null;
+    if (!tween) {
+      return;
+    }
+    try {
+      tween.destroy();
+    } catch {
+      // Konva may already have torn down the tween when the stage unmounts.
     }
   }, []);
 
@@ -617,6 +874,7 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
         return;
       }
       destroyViewportTween();
+      suppressViewportNotifyRef.current = true;
       const stNode = st;
       const tween = new Konva.Tween({
         node: stNode,
@@ -634,6 +892,7 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
           setScale(stNode.scaleX());
           setPos({ x: stNode.x(), y: stNode.y() });
           viewportTweenRef.current = null;
+          suppressViewportNotifyRef.current = false;
         },
       });
       viewportTweenRef.current = tween;
@@ -648,6 +907,17 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
       panX: posRef.current.x,
       panY: posRef.current.y,
     }),
+    clientToWorld: (clientX: number, clientY: number): { x: number; y: number } | null => {
+      const wrap = wrapRef.current;
+      if (!wrap) {
+        return null;
+      }
+      const rect = wrap.getBoundingClientRect();
+      return {
+        x: (clientX - rect.left - posRef.current.x) / scaleRef.current,
+        y: (clientY - rect.top - posRef.current.y) / scaleRef.current,
+      };
+    },
   }));
 
   useEffect(() => {
@@ -695,10 +965,14 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
         return;
       }
 
+      const isFloorViewportChange = viewportFloorAppliedRef.current !== floor.id;
+
       const sz = currentFloor.saved_zoom;
       const sx = currentFloor.saved_pan_x;
       const sy = currentFloor.saved_pan_y;
       const hasSaved =
+        !disableSavedViewport &&
+        !editMode &&
         typeof sz === "number" &&
         Number.isFinite(sz) &&
         typeof sx === "number" &&
@@ -707,14 +981,25 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
         Number.isFinite(sy);
 
       if (hasSaved) {
-        setScale(sz);
-        setPos({ x: sx, y: sy });
+        applyViewportInstant({ scale: sz, x: sx, y: sy });
+        viewportFloorAppliedRef.current = floor.id;
         return;
       }
 
-      const objects = collectLayoutFitRects(currentFloor);
+      if (disableSavedViewport && initialViewport && isFloorViewportChange) {
+        applyViewportInstant(initialViewport);
+        viewportFloorAppliedRef.current = floor.id;
+        return;
+      }
+
+      if (disableSavedViewport && initialViewport && !isFloorViewportChange) {
+        return;
+      }
+
+      const objects = collectLayoutFitRects(currentFloor, { activeOnly: editMode });
       const fit = computeFitToContent(objects, vw, vh, 60);
       runFitTween(fit);
+      viewportFloorAppliedRef.current = floor.id;
     };
 
     const raf = requestAnimationFrame(() => {
@@ -725,8 +1010,24 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
       cancelled = true;
       cancelAnimationFrame(raf);
       destroyViewportTween();
+      if (wheelNotifyTimerRef.current != null) {
+        window.clearTimeout(wheelNotifyTimerRef.current);
+        wheelNotifyTimerRef.current = null;
+      }
     };
-  }, [floor?.id, destroyViewportTween, runFitTween]);
+  }, [
+    floor?.id,
+    editMode,
+    disableSavedViewport,
+    initialViewport?.scale,
+    initialViewport?.x,
+    initialViewport?.y,
+    size.w,
+    size.h,
+    destroyViewportTween,
+    runFitTween,
+    applyViewportInstant,
+  ]);
 
   const measure = useCallback(() => {
     const el = wrapRef.current;
@@ -830,8 +1131,12 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
   };
 
   const endPan = (): void => {
+    const wasPanning = isPanning;
     panPointerRef.current = null;
     setIsPanning(false);
+    if (wasPanning) {
+      notifyViewportChange();
+    }
   };
 
   useEffect(() => {
@@ -854,7 +1159,11 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
       const wp = toWorld(p);
       drawStartRef.current = wp;
       isDrawingSectionRef.current = true;
-      previewRectRef.current?.destroy();
+      try {
+        previewRectRef.current?.destroy();
+      } catch {
+        /* preview already destroyed */
+      }
       const preview = new Konva.Rect({
         x: wp.x,
         y: wp.y,
@@ -915,7 +1224,11 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
       stage.off(".sectionDraw");
       isDrawingSectionRef.current = false;
       drawStartRef.current = null;
-      previewRectRef.current?.destroy();
+      try {
+        previewRectRef.current?.destroy();
+      } catch {
+        /* preview already destroyed */
+      }
       previewRectRef.current = null;
       layer.batchDraw();
     };
@@ -1037,6 +1350,13 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
           const clamped = Math.min(1.5, Math.max(0.2, newScale));
           setScale(clamped);
           setPos((prev) => ({ x: Math.min(0, prev.x), y: Math.min(0, prev.y) }));
+          if (wheelNotifyTimerRef.current != null) {
+            window.clearTimeout(wheelNotifyTimerRef.current);
+          }
+          wheelNotifyTimerRef.current = window.setTimeout(() => {
+            wheelNotifyTimerRef.current = null;
+            notifyViewportChange();
+          }, 150);
         }}
       >
         <Layer
@@ -1087,7 +1407,6 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
                 b={b}
                 onSelect={onBanquetClick}
                 editable={editMode}
-                selected={selectedBanquetId === b.id}
                 onMove={onBanquetMove}
                 onResize={onBanquetResize}
                 onCalendarClick={(id) => {
@@ -1179,6 +1498,7 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
           onClick={() => {
             setScale((s) => Math.min(1.5, s * 1.15));
             setPos({ x: 0, y: 0 });
+            notifyViewportChange();
           }}
         >
           +
@@ -1189,6 +1509,7 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
           onClick={() => {
             setScale((s) => Math.max(0.2, s / 1.15));
             setPos({ x: 0, y: 0 });
+            notifyViewportChange();
           }}
         >
           −
@@ -1209,7 +1530,9 @@ export const FloorPlanStage = forwardRef<FloorPlanStageHandle, FloorPlanStagePro
             if (vw <= 0 || vh <= 0) {
               return;
             }
-            const objects = collectLayoutFitRects(floor);
+            onResetView?.();
+            viewportFloorAppliedRef.current = floor.id;
+            const objects = collectLayoutFitRects(floor, { activeOnly: editMode });
             const fit = computeFitToContent(objects, vw, vh, 60);
             runFitTween(fit);
           }}

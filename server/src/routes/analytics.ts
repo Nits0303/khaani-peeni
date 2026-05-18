@@ -33,6 +33,7 @@ import {
   parseSqliteUtcMs,
   rangeInclusiveDays,
 } from "../lib/analytics-time";
+import { expirePastUpcomingBanquetBookings } from "../lib/expire-banquet-bookings";
 import { outletLocalDateString } from "../lib/outlet-time";
 import { checkPermission } from "../lib/permissions";
 import { receiptBilledAtLexUtc } from "../lib/receipt-billed-at-lex";
@@ -1223,6 +1224,8 @@ analyticsRouter.get("/banquet-bookings", (req, res) => {
   const startIso = formatSqliteUtcComparator(outletLocalDayStartMs(tz, dateFrom));
   const endIso = formatSqliteUtcComparator(outletLocalDayEndMs(tz, dateTo));
   const db = getDb();
+  expirePastUpcomingBanquetBookings(db, branchId, tz);
+  const todayYmd = outletLocalDateString(tz);
   // Subquery for the running paid_so_far per booking so the list view can show
   // Total / Paid / Outstanding in one shot without N+1 lookups.
   const paidExpr = sql<number>`coalesce((select sum(amount) from banquet_receipts where banquet_receipts.booking_id = ${banquetBookings.id}), 0)`;
@@ -1257,7 +1260,8 @@ analyticsRouter.get("/banquet-bookings", (req, res) => {
       and(
         or(branchEqLex(banquetBookings.branchId, branchId), sql`${banquetBookings.branchId} IS NULL`),
         branchEqLex(banquets.branchId, branchId),
-        inArray(banquetBookings.status, ["upcoming", "active"])
+        inArray(banquetBookings.status, ["upcoming", "active"]),
+        sql`substr(${banquetBookings.startTime}, 1, 10) >= ${todayYmd}`
       )
     )
     .orderBy(asc(banquetBookings.startTime))

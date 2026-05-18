@@ -125,7 +125,7 @@ export const PosItemEditPopover = ({
   const body = (
     <div
       ref={rootRef}
-      className="z-[50] flex max-h-[320px] flex-col rounded-lg border border-bg-modal/80 bg-bg-modal p-3 shadow-xl"
+      className="z-[50] flex max-h-[320px] flex-col rounded-lg border border-line/80 bg-bg-modal p-3 shadow-xl"
       style={{
         position: "fixed",
         top,

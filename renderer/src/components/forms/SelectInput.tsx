@@ -45,7 +45,7 @@ export const SelectInput = ({
           id={id}
           aria-invalid={Boolean(error)}
           className={cn(
-            "flex h-10 w-full items-center justify-between rounded-md border border-bg-modal bg-bg-card px-3 text-left text-sm text-fg-white focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50",
+            "flex h-10 w-full items-center justify-between rounded-md border border-line bg-bg-card px-3 text-left text-sm text-fg-white focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50",
             !value && "text-fg-muted"
           )}
         >
@@ -57,7 +57,7 @@ export const SelectInput = ({
         <Select.Portal>
           <Select.Content
             position="popper"
-            className="z-[200] max-h-60 min-w-[var(--radix-select-trigger-width)] overflow-y-auto rounded-md border border-bg-modal bg-bg-card py-1 shadow-lg"
+            className="z-[200] max-h-60 min-w-[var(--radix-select-trigger-width)] overflow-y-auto rounded-md border border-line bg-bg-card py-1 shadow-lg"
             sideOffset={4}
           >
             <Select.Viewport className="p-1">

@@ -1,8 +1,10 @@
 import { Router } from "express";
 import type { Request } from "express";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, or, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import {
+  banquets,
+  banquetBookings,
   customers,
   floors,
   orders,
@@ -10,6 +12,7 @@ import {
   reservations,
   restaurantTables,
 } from "../db/schema";
+import { expirePastUpcomingBanquetBookings } from "../lib/expire-banquet-bookings";
 import { sendError, sendSuccess } from "../lib/api-response";
 import { insertAuditLog } from "../lib/audit-log";
 import { checkPermission } from "../lib/permissions";
@@ -340,6 +343,64 @@ router.get("/availability", (req, res) => {
   sendSuccess(res, { slots, total_seats: totalSeats });
 });
 
+router.get("/calendar-markers", (req, res) => {
+  if (!checkPermission(req, res, "ACCESS_ORDERS")) return;
+  const branchId = requireBranchId(req, res);
+  if (!branchId) return;
+  const fromRaw = typeof req.query.from === "string" ? req.query.from.trim() : "";
+  const toRaw = typeof req.query.to === "string" ? req.query.to.trim() : "";
+  if (!YMD_RE.test(fromRaw) || !YMD_RE.test(toRaw) || fromRaw > toRaw) {
+    sendError(res, 400, "VALIDATION_ERROR", "from and to must be YYYY-MM-DD with from <= to.");
+    return;
+  }
+  const tz = getOutletTimezone(branchId);
+  const db = getDb();
+  expirePastUpcomingBanquetBookings(db, branchId, tz);
+  const today = outletLocalDateString(tz);
+  const rangeFrom = fromRaw < today ? today : fromRaw;
+  if (rangeFrom > toRaw) {
+    sendSuccess(res, { dates: [] });
+    return;
+  }
+
+  const resDates = db
+    .selectDistinct({ d: reservations.reservationDate })
+    .from(reservations)
+    .where(
+      and(
+        branchEqLex(reservations.branchId, branchId),
+        sql`${reservations.reservationDate} >= ${rangeFrom}`,
+        sql`${reservations.reservationDate} <= ${toRaw}`,
+        sql`${reservations.status} IN ('PENDING','CONFIRMED','ARRIVED','LATE')`
+      )
+    )
+    .all();
+
+  const banquetDates = db
+    .selectDistinct({ d: sql<string>`substr(${banquetBookings.startTime}, 1, 10)` })
+    .from(banquetBookings)
+    .innerJoin(banquets, eq(banquets.id, banquetBookings.banquetId))
+    .where(
+      and(
+        branchEqLex(banquets.branchId, branchId),
+        or(branchEqLex(banquetBookings.branchId, branchId), sql`${banquetBookings.branchId} IS NULL`),
+        sql`substr(${banquetBookings.startTime}, 1, 10) >= ${rangeFrom}`,
+        sql`substr(${banquetBookings.startTime}, 1, 10) <= ${toRaw}`,
+        sql`${banquetBookings.status} IN ('upcoming', 'active')`
+      )
+    )
+    .all();
+
+  const dates = new Set<string>();
+  for (const r of resDates) {
+    if (r.d) dates.add(r.d);
+  }
+  for (const r of banquetDates) {
+    if (r.d) dates.add(r.d);
+  }
+  sendSuccess(res, { dates: [...dates].sort() });
+});
+
 router.get("/upcoming", (req, res) => {
   if (!checkPermission(req, res, "ACCESS_ORDERS")) return;
   const branchId = requireBranchId(req, res);
@@ -491,6 +552,7 @@ router.get("/", (req, res) => {
   const branchId = requireBranchId(req, res);
   if (!branchId) return;
   const tz = getOutletTimezone(branchId);
+  expirePastUpcomingBanquetBookings(getDb(), branchId, tz);
   const dateRaw = typeof req.query.date === "string" ? req.query.date.trim() : "";
   const date = YMD_RE.test(dateRaw) ? dateRaw : outletLocalDateString(tz);
   const statusRaw = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "";
@@ -656,6 +718,10 @@ router.post("/", (req, res) => {
   // Disallow past start time only when reservation_date is today.
   const tz = getOutletTimezone(branchId);
   const today = outletLocalDateString(tz);
+  if (date < today) {
+    sendError(res, 400, "VALIDATION_ERROR", "Cannot create reservations for past dates.");
+    return;
+  }
   if (date === today) {
     const nowLocal = new Intl.DateTimeFormat("en-GB", {
       timeZone: tz,
@@ -1009,6 +1075,9 @@ router.put("/:id/status", (req, res) => {
   if (wasCancelled) {
     emitToBranch(branchId, "RESERVATION_CANCELLED", { reservation_id: id, table_id: existing.tableId });
     recordSyncEventFromRequest(req, "RESERVATION_CANCELLED", { reservation_id: id, table_id: existing.tableId });
+  } else if (target === "NO_SHOW") {
+    emitToBranch(branchId, "RESERVATION_NO_SHOW", payload);
+    recordSyncEventFromRequest(req, "RESERVATION_NO_SHOW", payload);
   } else {
     emitToBranch(branchId, "RESERVATION_UPDATED", payload);
     recordSyncEventFromRequest(req, "RESERVATION_UPDATED", payload);

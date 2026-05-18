@@ -1643,7 +1643,7 @@ export const AnalyticsPage = (): JSX.Element => {
               <section className="rounded-lg border border-bg-modal/60 bg-bg-card p-4">
                 <h2 className="text-lg font-medium text-fg-yellow">Upcoming &amp; Future Bookings</h2>
                 {(banquetInsights?.future.length ?? 0) === 0 ? (
-                  <p className="mt-3 text-sm text-fg-muted">No upcoming bookings in the selected period.</p>
+                  <p className="mt-3 text-sm text-fg-muted">No upcoming banquet bookings.</p>
                 ) : (
                   <div className="mt-3 overflow-x-auto">
                     <table className="w-full text-sm">

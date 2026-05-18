@@ -67,6 +67,36 @@ const attachNotificationListeners = (s: Socket): void => {
     });
   });
 
+  s.on("LOW_STOCK_ALERT_BATCH", (data: unknown) => {
+    const perms = useAuthStore.getState().permissions;
+    if (!perms.includes("CAN_ADD_STOCK")) {
+      return;
+    }
+    const o = asRecord(data);
+    const raw = o?.ingredients;
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return;
+    }
+    const ingredients = raw
+      .map((item) => {
+        const row = asRecord(item);
+        if (!row) {
+          return null;
+        }
+        const cs = row.currentStock ?? row.current_stock;
+        return {
+          ingredientName: str(row.ingredientName ?? row.ingredient_name, "Item"),
+          currentStock: typeof cs === "string" || typeof cs === "number" ? cs : undefined,
+          unit: str(row.unit, ""),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x != null);
+    if (ingredients.length === 0) {
+      return;
+    }
+    push({ type: "LOW_STOCK_ALERT_BATCH", ingredients });
+  });
+
   s.on("WASTAGE_LOGGED", (data: unknown) => {
     const perms = useAuthStore.getState().permissions;
     if (!perms.includes("CAN_ADD_STOCK")) {

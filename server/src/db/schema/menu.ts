@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { check, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { stationGroups } from "./kitchens";
 
 export const categories = sqliteTable(
   "categories",
@@ -37,6 +38,8 @@ export const items = sqliteTable(
      * imports lazy; the kitchens routes validate ownership.
      */
     kitchenId: integer("kitchen_id"),
+    /** Sprint 29 — XOR with kitchen_id; enforced in API. */
+    stationGroupId: integer("station_group_id").references(() => stationGroups.id),
     /** 1 if item was disabled with kitchen (deactivate option 2); cleared on reactivate. */
     deactivatedWithKitchen: integer("deactivated_with_kitchen").notNull().default(0),
     createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),

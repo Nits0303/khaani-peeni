@@ -30,6 +30,7 @@ import { checkPermission } from "../lib/permissions";
 import { emitMenuChanged } from "../lib/menu-events";
 import { recordSyncEvent, recordSyncEventFromRequest } from "../lib/sync-event";
 import { emitToAll, emitToBranch } from "../socket/socket-registry";
+import { emitLowStockAlert } from "../lib/stock-alert-batcher";
 
 type Tx = Parameters<Parameters<AppDatabase["transaction"]>[0]>[0];
 
@@ -156,11 +157,7 @@ const emitStockAlertsForIngredient = (ingredientId: number, branchId?: string): 
       low_stock_threshold: ing.lowStockThreshold,
       unit: ing.unit,
     };
-    if (branchId) {
-      emitToBranch(branchId, "LOW_STOCK_ALERT", lowPayload);
-    } else {
-      emitToAll("LOW_STOCK_ALERT", lowPayload);
-    }
+    emitLowStockAlert(branchId, lowPayload);
     recordSyncEvent({
       eventType: "LOW_STOCK_ALERT",
       payload: lowPayload,

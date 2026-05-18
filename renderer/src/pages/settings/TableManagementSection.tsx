@@ -159,7 +159,7 @@ export const TableManagementSection = (): JSX.Element => {
       title="Table Management"
       description="Review and update existing tables."
     >
-      <div className="mb-4 rounded-lg border border-bg-modal bg-bg-card px-4 py-3 text-sm text-fg-muted">
+      <div className="mb-4 rounded-lg border border-line bg-bg-card px-4 py-3 text-sm text-fg-muted">
         Tables can now be created and managed from the Infrastructure module using the layout editor.
       </div>
       {loading ? (
@@ -168,7 +168,7 @@ export const TableManagementSection = (): JSX.Element => {
           <div className="h-16 animate-pulse rounded-lg bg-bg-modal" />
         </div>
       ) : tables.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-bg-modal py-12">
+        <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-line py-12">
           <Table2 className="mb-2 h-10 w-10 text-fg-muted" aria-hidden />
           <p className="max-w-sm text-center text-sm text-fg-muted">
             No active tables found.
@@ -180,7 +180,7 @@ export const TableManagementSection = (): JSX.Element => {
             <li
               key={t.id}
               className={cn(
-                "flex flex-col gap-3 rounded-lg border border-bg-modal bg-bg-card p-4",
+                "flex flex-col gap-3 rounded-lg border border-line bg-bg-card p-4",
                 !t.isActive && "opacity-60"
               )}
             >
@@ -208,7 +208,7 @@ export const TableManagementSection = (): JSX.Element => {
       <Dialog.Root open={Boolean(editing)} onOpenChange={(o) => !o && closeEdit()}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl focus:outline-none">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-modal p-6 shadow-xl focus:outline-none">
             <Dialog.Title className="text-lg font-semibold text-fg-white">Edit Table</Dialog.Title>
             <div className="mt-4 space-y-4">
               <TextInput

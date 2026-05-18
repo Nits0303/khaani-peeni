@@ -386,7 +386,7 @@ export const PromoRulesSection = (): JSX.Element => {
       description="Schedule automatic discounts that staff and the POS apply on the order or bill."
     >
       <div className="mx-auto max-w-4xl space-y-6">
-        <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
+        <section className="rounded-xl border border-line bg-bg-card p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-lg font-medium text-fg-yellow">Promo rules</h2>
@@ -416,7 +416,7 @@ export const PromoRulesSection = (): JSX.Element => {
                     key={p.id}
                     className={cn(
                       "flex flex-col gap-2 rounded-lg border bg-bg-page/40 p-4",
-                      p.is_active ? "border-bg-modal" : "border-bg-modal/50 opacity-70"
+                      p.is_active ? "border-line" : "border-line/50 opacity-70"
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -440,7 +440,7 @@ export const PromoRulesSection = (): JSX.Element => {
                         ? "Applies as one bill discount"
                         : "Applies per matching line"}
                     </p>
-                    <div className="mt-auto flex items-center justify-between border-t border-bg-modal/60 pt-2">
+                    <div className="mt-auto flex items-center justify-between border-t border-line/60 pt-2">
                       <ToggleSwitch
                         id={`promo-active-${p.id}`}
                         label="Active"
@@ -475,8 +475,8 @@ export const PromoRulesSection = (): JSX.Element => {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] flex max-h-[92vh] w-[95vw] max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-bg-modal bg-bg-modal shadow-xl focus:outline-none">
-            <header className="flex items-start justify-between gap-3 border-b border-bg-modal/60 p-5">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] flex max-h-[92vh] w-[95vw] max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-line bg-bg-modal shadow-xl focus:outline-none">
+            <header className="flex items-start justify-between gap-3 border-b border-line/60 p-5">
               <Dialog.Title className="text-lg font-semibold text-fg-white">
                 {modal?.mode === "edit" ? `Edit Promo Rule \u2014 ${modal.row.name}` : "Add Promo Rule"}
               </Dialog.Title>
@@ -507,7 +507,7 @@ export const PromoRulesSection = (): JSX.Element => {
                 </div>
               </section>
 
-              <section className="mt-6 border-t border-bg-modal/60 pt-5">
+              <section className="mt-6 border-t border-line/60 pt-5">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">When does this rule apply?</h3>
                 <div className="mt-3 flex flex-wrap gap-2">
                   {(["TIME_BASED", "DAY_BASED", "COMBINED"] as RuleMode[]).map((mode) => (
@@ -519,7 +519,7 @@ export const PromoRulesSection = (): JSX.Element => {
                         "rounded-md border px-4 py-2 text-sm transition-colors",
                         ruleMode === mode
                           ? "border-accent bg-accent text-bg-page"
-                          : "border-bg-modal bg-bg-card text-fg-muted hover:text-fg-white"
+                          : "border-line bg-bg-card text-fg-muted hover:text-fg-white"
                       )}
                     >
                       {mode === "TIME_BASED" ? "Time-based" : mode === "DAY_BASED" ? "Day-based" : "Combined"}
@@ -542,7 +542,7 @@ export const PromoRulesSection = (): JSX.Element => {
                               "rounded-full border px-4 py-1.5 text-xs transition-colors",
                               sel
                                 ? "border-accent bg-accent/20 text-accent"
-                                : "border-bg-modal bg-bg-card text-fg-muted hover:text-fg-white"
+                                : "border-line bg-bg-card text-fg-muted hover:text-fg-white"
                             )}
                           >
                             {d.label}
@@ -566,7 +566,7 @@ export const PromoRulesSection = (): JSX.Element => {
                             id="start-hour"
                             value={startHour}
                             onChange={(e) => setStartHour(e.target.value)}
-                            className="mt-1 h-10 w-full rounded-md border border-bg-modal bg-bg-card px-3 text-sm text-fg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="mt-1 h-10 w-full rounded-md border border-line bg-bg-card px-3 text-sm text-fg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                           >
                             {HOUR_OPTIONS.map((h) => (
                               <option key={h} value={h}>
@@ -583,7 +583,7 @@ export const PromoRulesSection = (): JSX.Element => {
                             id="start-min"
                             value={startMin}
                             onChange={(e) => setStartMin(e.target.value)}
-                            className="mt-1 h-10 w-full rounded-md border border-bg-modal bg-bg-card px-3 text-sm text-fg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="mt-1 h-10 w-full rounded-md border border-line bg-bg-card px-3 text-sm text-fg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                           >
                             {MINUTE_OPTIONS.map((m) => (
                               <option key={m} value={m}>
@@ -605,7 +605,7 @@ export const PromoRulesSection = (): JSX.Element => {
                             id="end-hour"
                             value={endHour}
                             onChange={(e) => setEndHour(e.target.value)}
-                            className="mt-1 h-10 w-full rounded-md border border-bg-modal bg-bg-card px-3 text-sm text-fg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="mt-1 h-10 w-full rounded-md border border-line bg-bg-card px-3 text-sm text-fg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                           >
                             {HOUR_OPTIONS.map((h) => (
                               <option key={h} value={h}>
@@ -622,7 +622,7 @@ export const PromoRulesSection = (): JSX.Element => {
                             id="end-min"
                             value={endMin}
                             onChange={(e) => setEndMin(e.target.value)}
-                            className="mt-1 h-10 w-full rounded-md border border-bg-modal bg-bg-card px-3 text-sm text-fg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="mt-1 h-10 w-full rounded-md border border-line bg-bg-card px-3 text-sm text-fg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                           >
                             {MINUTE_OPTIONS.map((m) => (
                               <option key={m} value={m}>
@@ -637,7 +637,7 @@ export const PromoRulesSection = (): JSX.Element => {
                 ) : null}
               </section>
 
-              <section className="mt-6 border-t border-bg-modal/60 pt-5">
+              <section className="mt-6 border-t border-line/60 pt-5">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
                   Effective Dates (optional)
                 </h3>
@@ -675,7 +675,7 @@ export const PromoRulesSection = (): JSX.Element => {
                 </div>
               </section>
 
-              <section className="mt-6 border-t border-bg-modal/60 pt-5">
+              <section className="mt-6 border-t border-line/60 pt-5">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">What does it apply to?</h3>
                 <div className="mt-3 flex flex-wrap gap-2">
                   {(["ALL", "CATEGORY", "SPECIFIC"] as AppliesTo[]).map((kind) => (
@@ -687,7 +687,7 @@ export const PromoRulesSection = (): JSX.Element => {
                         "rounded-md border px-4 py-2 text-sm transition-colors",
                         appliesTo === kind
                           ? "border-accent bg-accent text-bg-page"
-                          : "border-bg-modal bg-bg-card text-fg-muted hover:text-fg-white"
+                          : "border-line bg-bg-card text-fg-muted hover:text-fg-white"
                       )}
                     >
                       {kind === "ALL" ? "All items" : kind === "CATEGORY" ? "By category" : "Specific items"}
@@ -696,7 +696,7 @@ export const PromoRulesSection = (): JSX.Element => {
                 </div>
 
                 {appliesTo === "CATEGORY" ? (
-                  <div className="mt-4 max-h-60 overflow-y-auto rounded-md border border-bg-modal bg-bg-card p-2">
+                  <div className="mt-4 max-h-60 overflow-y-auto rounded-md border border-line bg-bg-card p-2">
                     {posData?.categories.length ? (
                       posData.categories.map((cat) => {
                         const sel = categoryIds.includes(cat.id);
@@ -740,13 +740,13 @@ export const PromoRulesSection = (): JSX.Element => {
                         Add Item
                       </Button>
                     </div>
-                    <div className="mt-2 max-h-60 overflow-y-auto rounded-md border border-bg-modal bg-bg-card">
+                    <div className="mt-2 max-h-60 overflow-y-auto rounded-md border border-line bg-bg-card">
                       {itemIds.length === 0 ? (
                         <p className="px-3 py-6 text-center text-sm text-fg-muted">
                           No items selected. Click + Add Item to choose items.
                         </p>
                       ) : (
-                        <ul className="divide-y divide-bg-modal/40">
+                        <ul className="divide-y divide-line/40">
                           {itemIds.map((id) => {
                             const found = itemById.get(id);
                             return (
@@ -780,7 +780,7 @@ export const PromoRulesSection = (): JSX.Element => {
                 ) : null}
               </section>
 
-              <section className="mt-6 border-t border-bg-modal/60 pt-5">
+              <section className="mt-6 border-t border-line/60 pt-5">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
                   Service Mode Restriction (optional)
                 </h3>
@@ -800,7 +800,7 @@ export const PromoRulesSection = (): JSX.Element => {
                           "rounded-md border px-4 py-2 text-sm transition-colors",
                           sel
                             ? "border-fg-red bg-fg-red/10 text-fg-red"
-                            : "border-bg-modal bg-bg-card text-fg-muted hover:text-fg-white"
+                            : "border-line bg-bg-card text-fg-muted hover:text-fg-white"
                         )}
                       >
                         {sel ? "✕ " : ""}
@@ -827,7 +827,7 @@ export const PromoRulesSection = (): JSX.Element => {
                 )}
               </section>
 
-              <section className="mt-6 border-t border-bg-modal/60 pt-5">
+              <section className="mt-6 border-t border-line/60 pt-5">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">Discount</h3>
                 <div className="mt-3 flex flex-wrap gap-2">
                   {(["PERCENTAGE", "FLAT"] as DiscountType[]).map((kind) => (
@@ -839,7 +839,7 @@ export const PromoRulesSection = (): JSX.Element => {
                         "rounded-md border px-4 py-2 text-sm transition-colors",
                         discountType === kind
                           ? "border-accent bg-accent text-bg-page"
-                          : "border-bg-modal bg-bg-card text-fg-muted hover:text-fg-white"
+                          : "border-line bg-bg-card text-fg-muted hover:text-fg-white"
                       )}
                     >
                       {kind === "PERCENTAGE" ? "Percentage" : "Flat amount"}
@@ -865,7 +865,7 @@ export const PromoRulesSection = (): JSX.Element => {
                 </p>
               </section>
 
-              <section className="mt-6 border-t border-bg-modal/60 pt-5">
+              <section className="mt-6 border-t border-line/60 pt-5">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">How it applies</h3>
                 <p className="mt-1 text-xs text-fg-muted">
                   Choose whether staff get one discount row on the bill for all eligible items, or a separate
@@ -881,7 +881,7 @@ export const PromoRulesSection = (): JSX.Element => {
                         "rounded-md border px-4 py-2 text-sm transition-colors",
                         applicationMode === kind
                           ? "border-accent bg-accent text-bg-page"
-                          : "border-bg-modal bg-bg-card text-fg-muted hover:text-fg-white"
+                          : "border-line bg-bg-card text-fg-muted hover:text-fg-white"
                       )}
                     >
                       {kind === "ONE_BILL" ? "One bill discount" : "Per matching line"}
@@ -890,7 +890,7 @@ export const PromoRulesSection = (): JSX.Element => {
                 </div>
               </section>
 
-              <section className="mt-6 border-t border-bg-modal/60 pt-5">
+              <section className="mt-6 border-t border-line/60 pt-5">
                 <ToggleSwitch
                   id="promo-active-modal"
                   label="Active"
@@ -903,7 +903,7 @@ export const PromoRulesSection = (): JSX.Element => {
               </section>
             </div>
 
-            <footer className="flex items-center justify-end gap-2 border-t border-bg-modal/60 p-5">
+            <footer className="flex items-center justify-end gap-2 border-t border-line/60 p-5">
               <Button type="button" variant="secondary" onClick={() => setModal(null)}>
                 Cancel
               </Button>
@@ -931,10 +931,10 @@ export const PromoRulesSection = (): JSX.Element => {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[90] bg-black/40" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[100] max-h-[80vh] w-full max-w-md -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border border-bg-modal bg-bg-card shadow-xl focus:outline-none">
-            <div className="border-b border-bg-modal p-4">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[100] max-h-[80vh] w-full max-w-md -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border border-line bg-bg-card shadow-xl focus:outline-none">
+            <div className="border-b border-line p-4">
               <Dialog.Title className="text-base font-semibold text-fg-white">Add Item to Promo</Dialog.Title>
-              <div className="mt-3 flex items-center gap-2 rounded-md border border-bg-modal bg-bg-page px-3 py-1.5">
+              <div className="mt-3 flex items-center gap-2 rounded-md border border-line bg-bg-page px-3 py-1.5">
                 <Search className="h-4 w-4 text-fg-muted" aria-hidden />
                 <Input
                   autoFocus

@@ -26,6 +26,7 @@ import { useUIStore } from "@renderer/stores/ui-store";
 const iconForType = (type: NotificationType): JSX.Element => {
   switch (type) {
     case "LOW_STOCK_ALERT":
+    case "LOW_STOCK_ALERT_BATCH":
       return <AlertTriangle className="h-4 w-4 text-fg-yellow" />;
     case "WARNING_ISSUED":
       return <AlertTriangle className="h-4 w-4 text-fg-red" />;
@@ -187,7 +188,7 @@ export const TopBar = (): JSX.Element => {
           >
             <div className="flex shrink-0 items-center justify-between border-b border-bg-modal px-3 py-2">
               <span className="text-sm font-bold text-fg-white">Notifications</span>
-              {unread > 0 ? (
+              {notifications.length > 0 ? (
                 <button
                   type="button"
                   className="text-xs font-medium text-accent hover:underline"

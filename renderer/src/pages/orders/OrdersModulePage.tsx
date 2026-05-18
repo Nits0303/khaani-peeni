@@ -22,7 +22,12 @@ import { useCustomersStore, type CustomerSearchHit } from "@renderer/stores/cust
 import { useOrdersStore } from "@renderer/stores/orders-store";
 import { useSettingsStore } from "@renderer/stores/settings-store";
 import { useToast } from "@renderer/hooks/useToast";
-import { FloorPlanStage } from "@renderer/components/floor-plan/FloorPlanStage";
+import { FloorPlanStage, type FloorPlanViewport } from "@renderer/components/floor-plan/FloorPlanStage";
+import {
+  clearOrdersCanvasViewport,
+  loadOrdersCanvasViewport,
+  saveOrdersCanvasViewport,
+} from "@renderer/lib/orders-canvas-viewport";
 import type { InfrastructureLayoutResponse, LayoutFloor } from "@renderer/lib/infrastructure-layout-types";
 import { KitchenView } from "@renderer/pages/orders/KitchenView";
 import { PosOrderMenuView } from "@renderer/pages/orders/PosOrderMenuView";
@@ -75,6 +80,7 @@ export const OrdersModulePage = (): JSX.Element => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const token = useAuthStore((s) => s.token);
+  const branchId = useAuthStore((s) => s.branchId);
   const permissions = useAuthStore((s) => s.permissions);
   const user = useAuthStore((s) => s.user);
   const { showError, showSuccess } = useToast();
@@ -427,12 +433,58 @@ export const OrdersModulePage = (): JSX.Element => {
     return m;
   }, [orders]);
 
+  const activeFloors = useMemo(
+    () => (layout?.floors ?? []).filter((f) => f.is_active),
+    [layout]
+  );
+
   const activeFloor = useMemo((): LayoutFloor | null => {
     if (!layout || activeFloorId === null) {
       return null;
     }
     return layout.floors.find((f) => f.id === activeFloorId) ?? null;
   }, [layout, activeFloorId]);
+
+  /** `undefined` = load from localStorage; `null` = cleared (auto-fit after reset). */
+  const [ordersViewportOverride, setOrdersViewportOverride] = useState<FloorPlanViewport | null | undefined>(
+    undefined
+  );
+
+  useEffect(() => {
+    setOrdersViewportOverride(undefined);
+  }, [activeFloorId]);
+
+  const ordersCanvasInitialViewport = useMemo((): FloorPlanViewport | undefined => {
+    if (ordersViewportOverride === null) {
+      return undefined;
+    }
+    if (ordersViewportOverride != null) {
+      return ordersViewportOverride;
+    }
+    return loadOrdersCanvasViewport(branchId, activeFloorId);
+  }, [branchId, activeFloorId, ordersViewportOverride]);
+
+  const handleOrdersCanvasViewportChange = useCallback(
+    (viewport: FloorPlanViewport): void => {
+      saveOrdersCanvasViewport(branchId, activeFloorId, viewport);
+    },
+    [branchId, activeFloorId]
+  );
+
+  const handleOrdersCanvasResetView = useCallback((): void => {
+    clearOrdersCanvasViewport(branchId, activeFloorId);
+    setOrdersViewportOverride(null);
+  }, [branchId, activeFloorId]);
+
+  useEffect(() => {
+    if (activeFloorId === null) {
+      return;
+    }
+    const stillVisible = activeFloors.some((f) => f.id === activeFloorId);
+    if (!stillVisible) {
+      setActiveFloorId(activeFloors[0]?.id ?? null);
+    }
+  }, [activeFloorId, activeFloors]);
 
   /**
    * A table is "reservation-locked" when:
@@ -896,11 +948,44 @@ export const OrdersModulePage = (): JSX.Element => {
     [setPosContext, setOrdersDetail]
   );
 
+  const discardEmptyOrder = useCallback(
+    async (orderId: number): Promise<void> => {
+      if (!token) {
+        return;
+      }
+      try {
+        await apiPost(`/api/orders/${orderId}/discard-empty`, {}, token);
+      } catch {
+        // best-effort cleanup
+      }
+    },
+    [token]
+  );
+
+  const routeEmptyOrder = useCallback(
+    (o: OrderRow): void => {
+      if (o.order_type === "DINE_IN" && o.table_id != null) {
+        setCaptureDineIn({
+          tableId: o.table_id,
+          tableName: o.table_name ?? tables.find((t) => t.id === o.table_id)?.name ?? "Table",
+          replaceOrderId: o.id,
+        });
+        return;
+      }
+      openPosFromOrder(o);
+    },
+    [tables, openPosFromOrder]
+  );
+
   const openOrderDetail = useCallback(
     (o: OrderRow): void => {
+      if (!hasPersistedLines(o)) {
+        routeEmptyOrder(o);
+        return;
+      }
       setOrdersDetail({ kind: "active", orderId: o.id });
     },
-    [setOrdersDetail]
+    [routeEmptyOrder, setOrdersDetail]
   );
 
   const tryOpenTableOrder = useCallback(
@@ -1077,8 +1162,8 @@ export const OrdersModulePage = (): JSX.Element => {
 
   if (ordersDetail) {
     return (
-      <div className="flex min-h-0 flex-1 gap-4">
-        <nav className="flex w-48 shrink-0 flex-col gap-0.5 rounded-xl border border-bg-modal bg-bg-card p-2">
+      <div className="flex min-h-0 flex-1 items-start gap-4">
+        <nav className="flex h-fit w-fit shrink-0 flex-col gap-0.5 rounded-xl border border-bg-modal bg-bg-card p-2">
           {(
             [
               { id: "ALL" as const, label: "ALL" },
@@ -1091,7 +1176,7 @@ export const OrdersModulePage = (): JSX.Element => {
             <button
               key={item.id}
               type="button"
-              className={`rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors ${
+              className={`whitespace-nowrap rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors ${
                 tab === item.id ? "border-l-4 border-accent bg-bg-modal/80 pl-2 text-fg-white" : "text-fg-muted hover:bg-bg-modal/40"
               }`}
               onClick={() => {
@@ -1103,7 +1188,7 @@ export const OrdersModulePage = (): JSX.Element => {
             </button>
           ))}
         </nav>
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col self-stretch">
           {(() => {
             const detailMergeGroup = mergeGroups.find((g) => g.order_id === ordersDetail.orderId) ?? null;
             const mergeLabel = detailMergeGroup ? detailMergeGroup.table_names.join(" + ") : null;
@@ -1127,6 +1212,11 @@ export const OrdersModulePage = (): JSX.Element => {
                   canCancel={canCancelOrder}
                   canGenerateBill={canMarkOrderCompleted}
                   onBack={() => {
+                    const detailId = ordersDetail.orderId;
+                    const o = orders.find((x) => x.id === detailId);
+                    if (o && !hasPersistedLines(o)) {
+                      void discardEmptyOrder(detailId);
+                    }
                     setOrdersDetail(null);
                     void fetchOrders();
                     void fetchTables();
@@ -1305,18 +1395,22 @@ export const OrdersModulePage = (): JSX.Element => {
     { id: "KITCHEN", label: "KITCHEN" },
   ];
 
-  const takeawayList = orders.filter((o) => o.order_type === "TAKEAWAY" && ACTIVE.has(o.status));
-  const deliveryList = orders.filter((o) => o.order_type === "DELIVERY" && ACTIVE.has(o.status));
+  const takeawayList = orders.filter(
+    (o) => o.order_type === "TAKEAWAY" && ACTIVE.has(o.status) && hasPersistedLines(o)
+  );
+  const deliveryList = orders.filter(
+    (o) => o.order_type === "DELIVERY" && ACTIVE.has(o.status) && hasPersistedLines(o)
+  );
   const qsrOrders = hasTakeaway ? takeawayList : [];
 
   return (
-    <div className="flex min-h-0 flex-1 gap-4">
-      <nav className="flex w-48 shrink-0 flex-col gap-0.5 rounded-xl border border-bg-modal bg-bg-card p-2">
+    <div className="flex min-h-0 flex-1 items-start gap-4">
+      <nav className="flex h-fit w-fit shrink-0 flex-col gap-0.5 rounded-xl border border-bg-modal bg-bg-card p-2">
         {subNavItems.map((item) => (
           <button
             key={item.id}
             type="button"
-            className={`rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors ${
+            className={`whitespace-nowrap rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors ${
               tab === item.id ? "border-l-4 border-accent bg-bg-modal/80 pl-2 text-fg-white" : "text-fg-muted hover:bg-bg-modal/40"
             }`}
             onClick={() => setTab(item.id)}
@@ -1326,7 +1420,7 @@ export const OrdersModulePage = (): JSX.Element => {
         ))}
       </nav>
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-bg-page p-1">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col self-stretch overflow-hidden rounded-xl bg-bg-page p-1">
         {tab === "HISTORY" ? (
           <HistoryTab
             token={token}
@@ -1429,7 +1523,7 @@ export const OrdersModulePage = (): JSX.Element => {
               </div>
             </div>
             <div className="flex h-11 shrink-0 items-end gap-1 overflow-x-auto border-b border-bg-modal pb-px">
-              {(layout?.floors ?? []).map((f) => (
+              {activeFloors.map((f) => (
                 <button
                   key={f.id}
                   type="button"
@@ -1497,6 +1591,10 @@ export const OrdersModulePage = (): JSX.Element => {
             <div className="relative flex min-h-0 min-w-0 flex-1">
               <FloorPlanStage
                 floor={activeFloor}
+                disableSavedViewport
+                initialViewport={ordersCanvasInitialViewport}
+                onViewportChange={handleOrdersCanvasViewportChange}
+                onResetView={handleOrdersCanvasResetView}
                 onTableClick={(id, name) => tryOpenTableOrder(id, name)}
                 onBanquetClick={(id) => {
                   if (mergeMode) return; // banquets are never selectable for merging
@@ -1539,7 +1637,27 @@ export const OrdersModulePage = (): JSX.Element => {
                           className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left text-[12px] text-fg-white hover:bg-white/5"
                           onClick={() => {
                             if (mergeMode) return;
-                            setOrdersDetail({ kind: "active", orderId: g.order_id });
+                            const sharedOrder = orders.find((o) => o.id === g.order_id);
+                            if (sharedOrder && hasPersistedLines(sharedOrder)) {
+                              openOrderDetail({ ...sharedOrder, table_name: g.table_names.join(" + ") });
+                            } else {
+                              openPosFromOrder({
+                                id: g.order_id,
+                                order_type: "DINE_IN",
+                                status: sharedOrder?.status ?? "PENDING",
+                                table_id: g.anchor_table_id,
+                                table_name: g.table_names.join(" + "),
+                                customer_id: sharedOrder?.customer_id ?? null,
+                                customer_name: sharedOrder?.customer_name ?? null,
+                                customer_phone: sharedOrder?.customer_phone ?? null,
+                                delivery_person: null,
+                                token_number: null,
+                                created_at: sharedOrder?.created_at ?? new Date().toISOString(),
+                                total_paise: 0,
+                                line_count: 0,
+                                payment_status: null,
+                              });
+                            }
                           }}
                         >
                           <span
@@ -2114,7 +2232,7 @@ function AllSectionGrid({
                 <button
                   type="button"
                   onClick={() => onTableClick(t)}
-                  className={`relative flex min-h-[120px] w-full flex-col items-center justify-center rounded-lg border-2 bg-bg-card p-4 text-center shadow-sm transition-colors hover:brightness-110 ${border} ${
+                  className={`relative flex min-h-[120px] w-full flex-col items-center justify-center rounded-lg border-2 bg-bg-card p-4 text-center transition-colors hover:brightness-110 ${border} ${
                     list.length > 1 ? "shadow-[4px_4px_0_0_rgba(0,0,0,0.25)]" : ""
                   }`}
                 >

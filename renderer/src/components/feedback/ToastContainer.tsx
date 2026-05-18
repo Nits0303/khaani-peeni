@@ -41,7 +41,7 @@ const ToastRow = ({ toast }: { toast: ToastItem }): JSX.Element => {
     <div
       role="status"
       className={cn(
-        "flex max-w-sm flex-col gap-2 rounded-md border border-bg-modal border-l-4 bg-bg-card px-3 py-3 shadow-lg",
+        "flex max-w-sm flex-col gap-2 rounded-md border border-line border-l-4 bg-bg-card px-3 py-3 shadow-lg",
         borderForType(toast.type)
       )}
     >

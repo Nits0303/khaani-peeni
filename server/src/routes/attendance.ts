@@ -12,6 +12,9 @@ import { emitToBranch } from "../socket/socket-registry";
 const router = Router();
 const ATTENDANCE_STATUS = new Set(["PRESENT", "ABSENT", "HALF_DAY", "LEAVE"]);
 
+const isAdminRole = (roleKey: string | null | undefined, roleName: string | null | undefined): boolean =>
+  roleKey === "ADMIN" || roleName === "Admin";
+
 const monthRange = (month: string): { start: string; end: string } | null => {
   if (!/^\d{4}-\d{2}$/.test(month)) return null;
   const [y, m] = month.split("-").map(Number);
@@ -121,13 +124,15 @@ router.get("/today", (req, res) => {
       id: users.id,
       name: users.name,
       roleName: roles.name,
+      roleKey: roles.roleKey,
       shift: users.shift,
     })
     .from(users)
     .innerJoin(roles, eq(users.roleId, roles.id))
     .where(and(eq(users.branchId, branchId), eq(users.isActive, 1)))
     .orderBy(asc(users.name))
-    .all();
+    .all()
+    .filter((s) => !isAdminRole(s.roleKey, s.roleName));
 
   const attendanceRows = db
     .select({
@@ -197,9 +202,18 @@ router.post("/", (req, res) => {
     sendError(res, 400, "VALIDATION_ERROR", "Attendance cannot be marked for a future date.");
     return;
   }
-  const target = db.select({ id: users.id }).from(users).where(and(eq(users.id, userId), eq(users.branchId, branchId))).get();
+  const target = db
+    .select({ id: users.id, roleKey: roles.roleKey, roleName: roles.name })
+    .from(users)
+    .innerJoin(roles, eq(users.roleId, roles.id))
+    .where(and(eq(users.id, userId), eq(users.branchId, branchId)))
+    .get();
   if (!target) {
     sendError(res, 404, "NOT_FOUND", "Staff member not found in active branch.");
+    return;
+  }
+  if (isAdminRole(target.roleKey, target.roleName)) {
+    sendError(res, 400, "ADMIN_EXEMPT", "Attendance is not tracked for Admin accounts.");
     return;
   }
   db.transaction((tx) => {

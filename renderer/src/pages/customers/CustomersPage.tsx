@@ -437,7 +437,7 @@ export const CustomersPage = (): JSX.Element => {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 p-4">
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-bg-modal bg-bg-card px-4 py-3">
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-bg-card px-4 py-3">
         <div className="relative min-w-[200px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" aria-hidden />
           <Input
@@ -462,7 +462,7 @@ export const CustomersPage = (): JSX.Element => {
           </DropdownMenuPrimitive.Trigger>
           <DropdownMenuPrimitive.Portal>
             <DropdownMenuPrimitive.Content
-              className="z-[100] min-w-[10rem] rounded-md border border-bg-modal bg-bg-modal p-1 shadow-lg"
+              className="z-[100] min-w-[10rem] rounded-md border border-line bg-bg-modal p-1 shadow-lg"
               sideOffset={4}
             >
               {(
@@ -489,7 +489,7 @@ export const CustomersPage = (): JSX.Element => {
         </Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-bg-modal bg-bg-page">
+      <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-bg-page">
         {emptyNoData ? (
           <div className="flex flex-col items-center justify-center gap-4 py-20 text-center">
             <UserRound className="h-14 w-14 text-fg-muted" aria-hidden />
@@ -515,7 +515,7 @@ export const CustomersPage = (): JSX.Element => {
         ) : (
           <div className="h-full overflow-auto">
             <table className="w-full min-w-[900px] border-collapse text-left text-sm">
-              <thead className="sticky top-0 z-10 border-b border-bg-modal bg-bg-card">
+              <thead className="sticky top-0 z-10 border-b border-line bg-bg-card">
                 <tr className="text-xs uppercase tracking-wide text-fg-muted">
                   <th className="px-4 py-3 font-medium">Customer</th>
                   <th className="px-4 py-3 font-medium">Phone</th>
@@ -531,7 +531,7 @@ export const CustomersPage = (): JSX.Element => {
               <tbody>
                 {loading
                   ? Array.from({ length: 8 }).map((_, i) => (
-                      <tr key={i} className="border-b border-bg-modal/60">
+                      <tr key={i} className="border-b border-line/60">
                         {Array.from({ length: 9 }).map((__, j) => (
                           <td key={j} className="px-4 py-3">
                             <div className="h-4 animate-pulse rounded bg-bg-modal" />
@@ -544,7 +544,7 @@ export const CustomersPage = (): JSX.Element => {
                       return (
                       <tr
                         key={c.id}
-                        className={cn("border-b border-bg-modal/60", !c.is_active && "opacity-70")}
+                        className={cn("border-b border-line/60", !c.is_active && "opacity-70")}
                       >
                         <td className="px-4 py-3">
                           <button
@@ -717,8 +717,8 @@ export const CustomersPage = (): JSX.Element => {
       ) : null}
 
       <Sheet open={detailOpen} onOpenChange={(o) => !o && closeDetail()}>
-        <SheetContent className="z-[90] w-full max-w-xl overflow-y-auto border-l border-bg-modal bg-bg-card p-0">
-          <div className="flex items-start justify-between border-b border-bg-modal p-5">
+        <SheetContent className="z-[90] w-full max-w-xl overflow-y-auto border-l border-line bg-bg-card p-0">
+          <div className="flex items-start justify-between border-b border-line p-5">
             <h2 className="text-lg font-semibold text-fg-yellow">Customer</h2>
             <Button type="button" size="icon" variant="ghost" className="shrink-0" aria-label="Close" onClick={closeDetail}>
               <X className="h-5 w-5" />
@@ -828,19 +828,19 @@ export const CustomersPage = (): JSX.Element => {
               </div>
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="rounded-lg border border-bg-modal bg-bg-card p-3">
+                <div className="rounded-lg border border-line bg-bg-card p-3">
                   <Wallet className="h-5 w-5 text-accent" aria-hidden />
                   <p className="mt-2 text-lg font-semibold text-fg-white">
                     {formatMoney(currencySymbol, detailCustomer.total_spend)}
                   </p>
                   <p className="text-xs text-fg-muted">Total spend</p>
                 </div>
-                <div className="rounded-lg border border-bg-modal bg-bg-card p-3">
+                <div className="rounded-lg border border-line bg-bg-card p-3">
                   <Calendar className="h-5 w-5 text-fg-blue" aria-hidden />
                   <p className="mt-2 text-lg font-semibold text-fg-white">{detailCustomer.visit_count}</p>
                   <p className="text-xs text-fg-muted">Visits</p>
                 </div>
-                <div className="rounded-lg border border-bg-modal bg-bg-card p-3">
+                <div className="rounded-lg border border-line bg-bg-card p-3">
                   <Star className="h-5 w-5 text-accent" aria-hidden />
                   <p
                     className={cn(
@@ -854,7 +854,7 @@ export const CustomersPage = (): JSX.Element => {
                     {detailCustomer.loyalty?.enabled === false ? "Saved balance (programme disabled)" : "Redeemable balance"}
                   </p>
                 </div>
-                <div className="rounded-lg border border-bg-modal bg-bg-card p-3">
+                <div className="rounded-lg border border-line bg-bg-card p-3">
                   <Clock className="h-5 w-5 text-fg-green" aria-hidden />
                   <p className="mt-2 text-sm font-semibold text-fg-white">{formatDetailDate(detailCustomer.last_visit)}</p>
                   <p className="text-xs text-fg-muted">Last visit</p>
@@ -895,7 +895,7 @@ export const CustomersPage = (): JSX.Element => {
                         {historyRows.map((r) => (
                           <div
                             key={r.id}
-                            className="flex flex-wrap items-center gap-2 rounded-lg border border-bg-modal bg-bg-page px-3 py-2 text-sm"
+                            className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-bg-page px-3 py-2 text-sm"
                           >
                             <button
                               type="button"
@@ -975,7 +975,7 @@ export const CustomersPage = (): JSX.Element => {
                         return (
                           <div
                             key={r.id}
-                            className="flex flex-wrap items-center gap-2 rounded-lg border border-bg-modal bg-bg-page px-3 py-2 text-sm"
+                            className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-bg-page px-3 py-2 text-sm"
                           >
                             <span className="font-medium text-fg-white">
                               {formatDetailDate(r.reservation_date)}
@@ -997,7 +997,7 @@ export const CustomersPage = (): JSX.Element => {
                 </TabsContent>
 
                 <TabsContent value="loyalty">
-                  <div className="rounded-lg border border-bg-modal bg-bg-card p-3">
+                  <div className="rounded-lg border border-line bg-bg-card p-3">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
                         <p
@@ -1032,7 +1032,7 @@ export const CustomersPage = (): JSX.Element => {
                             return (
                               <div
                                 key={tx.id}
-                                className="flex flex-wrap items-center gap-2 rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm"
+                                className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-bg-page px-3 py-2 text-sm"
                               >
                                 <span className="text-fg-muted">{formatBilledRow(tx.created_at)}</span>
                                 <span className={cn("rounded px-1.5 py-0.5 text-xs font-semibold", badgeClass)}>
@@ -1300,7 +1300,7 @@ function CustomerFormModal({
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-modal p-6 shadow-xl">
           <Dialog.Title className="text-lg font-semibold text-fg-white">
             {mode === "add" ? "Add New Customer" : `Edit Customer — ${initial?.name ?? ""}`}
           </Dialog.Title>
@@ -1379,7 +1379,7 @@ function CustomerFormModal({
               </div>
             </div>
             {customFieldDefs.length > 0 ? (
-              <div className="space-y-2 rounded border border-bg-modal/70 p-3">
+              <div className="space-y-2 rounded border border-line/70 p-3">
                 <p className="text-xs uppercase tracking-wide text-fg-muted">Additional fields</p>
                 {customFieldDefs.map((f) => (
                   <div key={f.id}>

@@ -34,6 +34,7 @@ const ADMIN_PERMISSIONS = [
   "CAN_MANAGE_RESERVATIONS",
   "CAN_MERGE_TABLES",
   "CAN_MANAGE_KITCHENS",
+  "CAN_REDISTRIBUTE_KOT",
 ] as const;
 
 const CASHIER_PERMISSIONS = [
@@ -60,20 +61,6 @@ const WAITER_PERMISSIONS = [
 ] as const;
 
 const KITCHEN_PERMISSIONS = ["ACCESS_ORDERS", "CAN_LOG_WASTAGE"] as const;
-const MANAGER_PERMISSIONS = [
-  ...CASHIER_PERMISSIONS,
-  "ACCESS_SETTINGS",
-  "CAN_MANAGE_STAFF",
-  "CAN_MANAGE_ROLES",
-  "CAN_MANAGE_STAFF_ATTENDANCE",
-  "CAN_MANAGE_LEAVE_REQUESTS",
-  "CAN_CREATE_WARNING",
-  "CAN_MANAGE_TABLES",
-  "CAN_MANAGE_NOTICES",
-  "CAN_VIEW_AUDIT_LOGS",
-  "CAN_MERGE_TABLES",
-  "CAN_MANAGE_KITCHENS",
-] as const;
 
 export const runSeedIfNeeded = (db: Db): void => {
   const row = db
@@ -85,13 +72,13 @@ export const runSeedIfNeeded = (db: Db): void => {
     return;
   }
 
+  // Manager is created per-branch when the first branch is provisioned (see branches route).
   db.insert(roles)
     .values([
-      { name: "Admin", isDefault: 1 },
-      { name: "Cashier", isDefault: 1 },
-      { name: "Waiter", isDefault: 1 },
-      { name: "Kitchen Staff", isDefault: 1 },
-      { name: "Manager", isDefault: 1 },
+      { name: "Admin", isDefault: 1, roleKey: "ADMIN" },
+      { name: "Cashier", isDefault: 1, roleKey: "CASHIER" },
+      { name: "Waiter", isDefault: 1, roleKey: "WAITER" },
+      { name: "Kitchen Staff", isDefault: 1, roleKey: "KITCHEN_STAFF" },
     ])
     .run();
 
@@ -112,7 +99,6 @@ export const runSeedIfNeeded = (db: Db): void => {
   insertPerms("Cashier", CASHIER_PERMISSIONS);
   insertPerms("Waiter", WAITER_PERMISSIONS);
   insertPerms("Kitchen Staff", KITCHEN_PERMISSIONS);
-  insertPerms("Manager", MANAGER_PERMISSIONS);
 
   db.insert(paymentModes)
     .values([

@@ -178,7 +178,7 @@ export const SetupWizard = (): JSX.Element => {
 
   return (
     <div className="min-h-screen bg-bg-page px-4 py-10">
-      <div className="mx-auto max-w-3xl rounded-xl border border-bg-modal bg-bg-card p-8 shadow-lg">
+      <div className="mx-auto max-w-3xl rounded-xl border border-line bg-bg-card p-8 shadow-lg">
         <div className="mb-8 flex items-center justify-center gap-4">
           {[0, 1, 2, 3].map((s) => (
             <div key={s} className="flex items-center gap-2">
@@ -250,7 +250,7 @@ export const SetupWizard = (): JSX.Element => {
                     onClick={() => toggleOutletType(o.value)}
                     className={cn(
                       "rounded-lg border p-4 text-left transition-colors",
-                      outletTypes.includes(o.value) ? "border-accent bg-bg-modal/50" : "border-bg-modal hover:bg-bg-modal/30"
+                      outletTypes.includes(o.value) ? "border-accent bg-bg-modal/50" : "border-line hover:bg-bg-modal/30"
                     )}
                   >
                     <p className="font-medium text-fg-white">{o.title}</p>
@@ -265,7 +265,7 @@ export const SetupWizard = (): JSX.Element => {
               <Label htmlFor="currency">Currency</Label>
               <select
                 id="currency"
-                className="flex h-10 w-full rounded-md border border-bg-modal bg-bg-page px-3 text-fg-white"
+                className="flex h-10 w-full rounded-md border border-line bg-bg-page px-3 text-fg-white"
                 value={currencyCode}
                 onChange={(e) => setCurrencyCode(e.target.value)}
               >
@@ -288,7 +288,7 @@ export const SetupWizard = (): JSX.Element => {
                 className="mb-2"
               />
               <select
-                className="flex h-40 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-fg-white"
+                className="flex h-40 w-full rounded-md border border-line bg-bg-page px-3 py-2 text-fg-white"
                 size={6}
                 value={timezoneDisplay}
                 onChange={(e) => setTimezoneDisplay(e.target.value)}
@@ -440,7 +440,7 @@ export const SetupWizard = (): JSX.Element => {
                   onClick={() => setTaxMode("EXCLUSIVE")}
                   className={cn(
                     "rounded-lg border p-3 text-left text-sm",
-                    taxMode === "EXCLUSIVE" ? "border-accent bg-bg-modal/50" : "border-bg-modal"
+                    taxMode === "EXCLUSIVE" ? "border-accent bg-bg-modal/50" : "border-line"
                   )}
                 >
                   <span className="font-medium text-fg-white">Exclusive</span>
@@ -451,7 +451,7 @@ export const SetupWizard = (): JSX.Element => {
                   onClick={() => setTaxMode("INCLUSIVE")}
                   className={cn(
                     "rounded-lg border p-3 text-left text-sm",
-                    taxMode === "INCLUSIVE" ? "border-accent bg-bg-modal/50" : "border-bg-modal"
+                    taxMode === "INCLUSIVE" ? "border-accent bg-bg-modal/50" : "border-line"
                   )}
                 >
                   <span className="font-medium text-fg-white">Inclusive</span>
@@ -467,7 +467,7 @@ export const SetupWizard = (): JSX.Element => {
                   onClick={() => setTaxCalcMode("ON_DISCOUNTED")}
                   className={cn(
                     "rounded-lg border p-3 text-left text-sm",
-                    taxCalcMode === "ON_DISCOUNTED" ? "border-accent bg-bg-modal/50" : "border-bg-modal"
+                    taxCalcMode === "ON_DISCOUNTED" ? "border-accent bg-bg-modal/50" : "border-line"
                   )}
                 >
                   <span className="font-medium text-fg-white">Tax on discounted total</span>
@@ -478,7 +478,7 @@ export const SetupWizard = (): JSX.Element => {
                   onClick={() => setTaxCalcMode("ON_SUBTOTAL")}
                   className={cn(
                     "rounded-lg border p-3 text-left text-sm",
-                    taxCalcMode === "ON_SUBTOTAL" ? "border-accent bg-bg-modal/50" : "border-bg-modal"
+                    taxCalcMode === "ON_SUBTOTAL" ? "border-accent bg-bg-modal/50" : "border-line"
                   )}
                 >
                   <span className="font-medium text-fg-white">Tax on subtotal</span>

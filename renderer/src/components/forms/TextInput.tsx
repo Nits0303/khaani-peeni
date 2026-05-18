@@ -21,7 +21,7 @@ export const TextInput = React.forwardRef<HTMLInputElement, TextInputProps>(
           id={id}
           ref={ref}
           aria-invalid={Boolean(error)}
-          className={cn("border-bg-modal bg-bg-card text-fg-white placeholder:text-fg-muted", className)}
+          className={cn("border-line bg-bg-card text-fg-white placeholder:text-fg-muted", className)}
           {...props}
         />
         {error ? <p className="text-sm text-fg-red">{error}</p> : null}

@@ -195,7 +195,7 @@ export const LoginPage = (): JSX.Element => {
   if (pendingSuperAdminAuth) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-bg-page px-4 py-10">
-        <div className="w-full max-w-3xl rounded-xl border border-bg-modal bg-bg-card p-8 shadow-lg">
+        <div className="w-full max-w-3xl rounded-xl border border-line bg-bg-card p-8 shadow-lg">
           <h2 className="text-xl font-semibold text-fg-white">Select Branch</h2>
           <p className="mt-1 text-sm text-fg-muted">Choose an active branch to continue, or enter global branch management mode.</p>
           <div className="mt-5 grid gap-3 sm:grid-cols-2">
@@ -204,7 +204,7 @@ export const LoginPage = (): JSX.Element => {
                 key={b.id}
                 type="button"
                 onClick={() => void switchBranch(b.id)}
-                className="rounded-lg border border-bg-modal bg-bg-page p-4 text-left hover:bg-bg-modal/40"
+                className="rounded-lg border border-line bg-bg-page p-4 text-left hover:bg-bg-modal/40"
                 disabled={loading}
               >
                 <div className="flex items-center gap-2">
@@ -233,7 +233,7 @@ export const LoginPage = (): JSX.Element => {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-bg-page px-4 py-10">
-      <div className="w-full max-w-md rounded-xl border border-bg-modal bg-bg-card p-8 shadow-lg">
+      <div className="w-full max-w-md rounded-xl border border-line bg-bg-card p-8 shadow-lg">
         <div className="mb-6 text-center">
           <div className="mb-2 flex items-center justify-center gap-2">
             <Soup className="h-8 w-8 text-accent" />
@@ -330,7 +330,7 @@ export const LoginPage = (): JSX.Element => {
                         setPinDigits("");
                         setPinError(null);
                       }}
-                      className="flex w-full items-center justify-between rounded-lg border border-bg-modal bg-bg-page p-3 text-left transition-colors hover:bg-bg-modal/50"
+                      className="flex w-full items-center justify-between rounded-lg border border-line bg-bg-page p-3 text-left transition-colors hover:bg-bg-modal/50"
                     >
                       <span className="font-medium text-fg-white">{s.name}</span>
                       <Badge variant="secondary">{s.roleName}</Badge>
@@ -353,7 +353,7 @@ export const LoginPage = (): JSX.Element => {
                 </div>
                 <div
                   className={cn(
-                    "mb-4 flex h-10 min-h-10 items-center justify-center gap-1 rounded-md border border-bg-modal bg-bg-page px-2",
+                    "mb-4 flex h-10 min-h-10 items-center justify-center gap-1 rounded-md border border-line bg-bg-page px-2",
                     pinShake && "animate-shake"
                   )}
                 >
@@ -380,7 +380,7 @@ export const LoginPage = (): JSX.Element => {
                               "!bg-transparent font-semibold",
                               pinOk
                                 ? "!border-2 !border-accent !text-accent hover:!bg-accent/15 hover:!text-accent"
-                                : "!border-2 !border-bg-modal !text-fg-muted"
+                                : "!border-2 !border-line !text-fg-muted"
                             )
                         )}
                         disabled={isGo && !pinOk}

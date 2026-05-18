@@ -1,5 +1,6 @@
 export type NotificationType =
   | "LOW_STOCK_ALERT"
+  | "LOW_STOCK_ALERT_BATCH"
   | "WASTAGE_LOGGED"
   | "STOCK_INCONSISTENCY"
   | "KOT_FAILURE"
@@ -17,6 +18,16 @@ export type NotificationPayload =
       currentStock: string | number;
       unit: string;
       threshold?: string | number;
+    }
+  | {
+      type: "LOW_STOCK_ALERT_BATCH";
+      ingredients: Array<{
+        ingredientName: string;
+        ingredient_name?: string;
+        currentStock?: string | number;
+        current_stock?: string | number;
+        unit?: string;
+      }>;
     }
   | {
       type: "WASTAGE_LOGGED";
@@ -81,6 +92,22 @@ export const formatNotificationMessage = (payload: NotificationPayload): string 
         return `${payload.ingredientName} is running low — ${payload.currentStock} ${payload.unit} remaining (threshold: ${payload.threshold} ${payload.unit}).`;
       }
       return `${payload.ingredientName} is running low — ${payload.currentStock} ${payload.unit} remaining.`;
+    case "LOW_STOCK_ALERT_BATCH": {
+      const names = payload.ingredients.map(
+        (i) => i.ingredientName ?? i.ingredient_name ?? "Item"
+      );
+      const count = names.length;
+      if (count === 0) {
+        return "Multiple ingredients are running low.";
+      }
+      if (count === 1) {
+        return `${names[0]} is running low.`;
+      }
+      if (count === 2) {
+        return `2 ingredients are running low — ${names[0]}, ${names[1]}.`;
+      }
+      return `${count} ingredients are running low — ${names[0]}, ${names[1]}, and ${count - 2} more.`;
+    }
     case "WASTAGE_LOGGED":
       return `${payload.userName} logged wastage: ${payload.quantity} ${payload.unit} of ${payload.ingredientName} (${payload.reason}).`;
     case "STOCK_INCONSISTENCY": {
@@ -120,6 +147,7 @@ export const formatNotificationMessage = (payload: NotificationPayload): string 
 export const notificationRouteForType = (type: NotificationType): string => {
   switch (type) {
     case "LOW_STOCK_ALERT":
+    case "LOW_STOCK_ALERT_BATCH":
     case "WASTAGE_LOGGED":
     case "STOCK_INCONSISTENCY":
     case "CANCELLATION_STOCK_REVERSAL":

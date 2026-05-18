@@ -76,8 +76,17 @@ interface MenuItemRow {
   incompleteReason: "NO_VARIANTS" | "NO_ACTIVE_VARIANTS" | null;
   variants: MenuVariant[];
   modifiers: MenuModifier[];
-  /** Sprint 28 — destination kitchen for KOTs containing this item. */
+  /** Sprint 28/29 — destination kitchen or station group for KOT routing. */
   kitchenId?: number | null;
+  stationGroupId?: number | null;
+}
+
+interface StationGroupSummary {
+  id: number;
+  name: string;
+  routing_strategy: string;
+  is_active: boolean;
+  members: { kitchen_id: number; kitchen_name: string }[];
 }
 
 type KitchenMode = "SINGULAR" | "FLOOR_LOCKED" | "UNIVERSAL";
@@ -87,6 +96,94 @@ interface KitchenSummary {
   name: string;
   mode: KitchenMode;
   is_active: boolean;
+  floor_name?: string | null;
+}
+
+const itemRoutingSelectValue = (item: Pick<MenuItemRow, "kitchenId" | "stationGroupId">): string => {
+  if (item.stationGroupId != null && item.stationGroupId > 0) return `g:${item.stationGroupId}`;
+  if (item.kitchenId != null && item.kitchenId > 0) return `k:${item.kitchenId}`;
+  return "";
+};
+
+const isMenuItemUnassigned = (item: MenuItemRow): boolean =>
+  item.isActive &&
+  (item.kitchenId == null || item.kitchenId === 0) &&
+  (item.stationGroupId == null || item.stationGroupId === 0);
+
+const formatRoutingStrategyLabel = (strategy: string): string => {
+  const labels: Record<string, string> = {
+    ROUND_ROBIN: "Round Robin",
+    LEAST_LOADED: "Least Loaded",
+    MANUAL: "Manual",
+  };
+  return labels[strategy] ?? strategy.replace(/_/g, " ");
+};
+
+const stationGroupOptionLabel = (g: StationGroupSummary): string =>
+  `${g.name} — ${formatRoutingStrategyLabel(g.routing_strategy)}`;
+
+const applyRoutingValueToPatchBody = (value: string): Record<string, unknown> => {
+  if (value.startsWith("g:")) {
+    return { station_group_id: Number.parseInt(value.slice(2), 10) };
+  }
+  const kid = value.startsWith("k:") ? Number.parseInt(value.slice(2), 10) : Number.parseInt(value, 10);
+  return { kitchen_id: kid };
+};
+
+function ItemRoutingSelect({
+  id,
+  value,
+  onChange,
+  branchKitchens,
+  stationGroups,
+  kitchenMode,
+  className,
+  disabled,
+  placeholder = "Assign…",
+}: {
+  id?: string;
+  value: string;
+  onChange: (value: string) => void;
+  branchKitchens: KitchenSummary[];
+  stationGroups: StationGroupSummary[];
+  kitchenMode: KitchenMode;
+  className?: string;
+  disabled?: boolean;
+  placeholder?: string;
+}): JSX.Element {
+  return (
+    <select
+      id={id}
+      className={className}
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.value)}
+    >
+      <option value="" disabled>
+        {placeholder}
+      </option>
+      {branchKitchens.length > 0 ? (
+        <optgroup label="Kitchens">
+          {branchKitchens.map((k) => (
+            <option key={`k-${k.id}`} value={`k:${k.id}`} className={!k.is_active ? "text-fg-muted" : undefined}>
+              {k.name}
+              {k.floor_name && kitchenMode === "FLOOR_LOCKED" ? ` — ${k.floor_name}` : ""}
+              {!k.is_active ? " — Inactive" : ""}
+            </option>
+          ))}
+        </optgroup>
+      ) : null}
+      {stationGroups.length > 0 ? (
+        <optgroup label="Station Groups">
+          {stationGroups.map((g) => (
+            <option key={`g-${g.id}`} value={`g:${g.id}`}>
+              {stationGroupOptionLabel(g)}
+            </option>
+          ))}
+        </optgroup>
+      ) : null}
+    </select>
+  );
 }
 
 const formatMoney = (symbol: string, paise: number): string => {
@@ -213,11 +310,12 @@ function NewItemDraftCard({
   token,
   kitchenMode,
   branchKitchens,
-  newItemKitchenId,
-  onKitchenChange,
+  stationGroups,
+  newItemRoutingTarget,
+  onRoutingTargetChange,
   newItemRecipeIngredients,
   onOpenRecipeConfigure,
-  kitchenRequired,
+  routingRequired,
   newItemIsTaxable,
   onNewItemIsTaxableChange,
 }: {
@@ -236,11 +334,12 @@ function NewItemDraftCard({
   token: string | null;
   kitchenMode: KitchenMode;
   branchKitchens: KitchenSummary[];
-  newItemKitchenId: string;
-  onKitchenChange: (v: string) => void;
+  stationGroups: StationGroupSummary[];
+  newItemRoutingTarget: string;
+  onRoutingTargetChange: (v: string) => void;
   newItemRecipeIngredients: DraftRecipeIngredientLine[] | null;
   onOpenRecipeConfigure: () => void;
-  kitchenRequired: boolean;
+  routingRequired: boolean;
   newItemIsTaxable: boolean;
   onNewItemIsTaxableChange: (on: boolean) => void;
 }): JSX.Element {
@@ -254,10 +353,11 @@ function NewItemDraftCard({
     .map((l) => l.name?.trim())
     .filter((n): n is string => Boolean(n && n.length > 0));
 
-  const showKitchenRow = kitchenMode !== "SINGULAR" && branchKitchens.length > 0;
+  const showRoutingRow =
+    kitchenMode !== "SINGULAR" && (branchKitchens.length > 0 || stationGroups.length > 0);
 
   return (
-    <div className="rounded-lg border border-accent/35 bg-bg-card p-4 shadow-sm">
+    <div className="rounded-lg border border-accent/35 bg-bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bg-modal/60 pb-3">
         <h3 className="text-base font-semibold text-fg-white">New item</h3>
       </div>
@@ -282,7 +382,7 @@ function NewItemDraftCard({
         </div>
         <div
           className={
-            showKitchenRow
+            showRoutingRow
               ? "flex flex-col gap-4 sm:flex-row sm:items-stretch sm:gap-6"
               : "flex flex-col gap-1"
           }
@@ -315,31 +415,27 @@ function NewItemDraftCard({
               Creates the default variant <span className="text-fg-white">Regular</span> at this price for POS.
             </p>
           </div>
-          {showKitchenRow ? (
+          {showRoutingRow ? (
             <div className="min-w-0 flex-1 sm:max-w-md">
-              <Label htmlFor="new-item-kitchen" className="text-fg-yellow">
-                Kitchen
-                {kitchenRequired ? (
+              <Label htmlFor="new-item-routing" className="text-fg-yellow">
+                Kitchen or station group
+                {routingRequired ? (
                   <>
                     {" "}
                     <span className="text-fg-red">*</span>
                   </>
                 ) : null}
               </Label>
-              <select
-                id="new-item-kitchen"
+              <ItemRoutingSelect
+                id="new-item-routing"
                 className="mt-1 h-9 w-full rounded-md border border-bg-modal bg-bg-page px-3 text-sm text-fg-white focus:outline-none focus:ring-2 focus:ring-accent"
-                value={newItemKitchenId}
-                onChange={(e) => onKitchenChange(e.target.value)}
-              >
-                <option value="">Select a kitchen…</option>
-                {branchKitchens.map((k) => (
-                  <option key={k.id} value={String(k.id)} className={!k.is_active ? "text-fg-muted" : undefined}>
-                    {k.name}
-                    {!k.is_active ? " — Inactive" : ""}
-                  </option>
-                ))}
-              </select>
+                value={newItemRoutingTarget}
+                onChange={onRoutingTargetChange}
+                branchKitchens={branchKitchens}
+                stationGroups={stationGroups}
+                kitchenMode={kitchenMode}
+                placeholder="Select routing…"
+              />
             </div>
           ) : null}
         </div>
@@ -586,7 +682,7 @@ export const MenuPage = (): JSX.Element => {
   const [newItemSaving, setNewItemSaving] = useState(false);
   const [newItemExtraVariants, setNewItemExtraVariants] = useState<NewItemDraftLine[]>([]);
   const [newItemDraftModifiers, setNewItemDraftModifiers] = useState<NewItemDraftLine[]>([]);
-  const [newItemKitchenId, setNewItemKitchenId] = useState<string>("");
+  const [newItemRoutingTarget, setNewItemRoutingTarget] = useState<string>("");
   const [newItemRecipeModalOpen, setNewItemRecipeModalOpen] = useState(false);
   const [newItemRecipeIngredients, setNewItemRecipeIngredients] = useState<DraftRecipeIngredientLine[] | null>(null);
   const [newItemIsTaxable, setNewItemIsTaxable] = useState(true);
@@ -635,11 +731,13 @@ export const MenuPage = (): JSX.Element => {
   // (SINGULAR mode hides both because every item resolves to the same kitchen).
   const [kitchenMode, setKitchenMode] = useState<KitchenMode>("SINGULAR");
   const [branchKitchens, setBranchKitchens] = useState<KitchenSummary[]>([]);
+  const [stationGroups, setStationGroups] = useState<StationGroupSummary[]>([]);
   const activeKitchensForBulk = useMemo(() => branchKitchens.filter((k) => k.is_active), [branchKitchens]);
-  const newItemKitchenRequired = kitchenMode !== "SINGULAR" && activeKitchensForBulk.length > 0;
+  const newItemRoutingRequired =
+    kitchenMode !== "SINGULAR" && (activeKitchensForBulk.length > 0 || stationGroups.length > 0);
   const beginAddItem = useCallback((): void => {
     setAddingItem(true);
-    setNewItemKitchenId("");
+    setNewItemRoutingTarget("");
     setNewItemRecipeIngredients(null);
     setNewItemRecipeModalOpen(false);
     setNewItemIsTaxable(true);
@@ -653,12 +751,14 @@ export const MenuPage = (): JSX.Element => {
       return;
     }
     try {
-      const [cfg, list] = await Promise.all([
+      const [cfg, list, groups] = await Promise.all([
         apiGet<{ mode: KitchenMode }>("/api/kitchens/config", token),
         apiGet<{ kitchens: KitchenSummary[] }>("/api/kitchens", token),
+        apiGet<{ station_groups: StationGroupSummary[] }>("/api/station-groups", token),
       ]);
       setKitchenMode(cfg.mode);
       setBranchKitchens(list.kitchens);
+      setStationGroups((groups.station_groups ?? []).filter((g) => g.is_active));
     } catch {
       // Best-effort — menu still works if kitchens API is unavailable; we just
       // hide the kitchen pickers and warning banner.
@@ -747,7 +847,7 @@ export const MenuPage = (): JSX.Element => {
     setNewItemPrice("");
     setNewItemExtraVariants([]);
     setNewItemDraftModifiers([]);
-    setNewItemKitchenId("");
+    setNewItemRoutingTarget("");
     setNewItemRecipeIngredients(null);
     setNewItemRecipeModalOpen(false);
     setNewItemIsTaxable(true);
@@ -872,7 +972,7 @@ export const MenuPage = (): JSX.Element => {
     setNewItemPrice("");
     setNewItemExtraVariants([]);
     setNewItemDraftModifiers([]);
-    setNewItemKitchenId("");
+    setNewItemRoutingTarget("");
     setNewItemRecipeIngredients(null);
     setNewItemRecipeModalOpen(false);
     setNewItemIsTaxable(true);
@@ -935,8 +1035,8 @@ export const MenuPage = (): JSX.Element => {
       modsParsed.push({ name: mn, pricePaise: Math.round(p * 100) });
     }
 
-    if (newItemKitchenRequired && !newItemKitchenId) {
-      addToast("error", "Select a kitchen for this item.");
+    if (newItemRoutingRequired && !newItemRoutingTarget) {
+      addToast("error", "Select a kitchen or station group for this item.");
       return;
     }
 
@@ -965,8 +1065,8 @@ export const MenuPage = (): JSX.Element => {
         await apiPost(`/api/menu/items/${itemId}/modifiers`, { name: m.name, price: m.pricePaise }, token);
       }
 
-      if (newItemKitchenId) {
-        await apiPut(`/api/menu/items/${itemId}`, { kitchen_id: Number.parseInt(newItemKitchenId, 10) }, token);
+      if (newItemRoutingTarget) {
+        await apiPut(`/api/menu/items/${itemId}`, applyRoutingValueToPatchBody(newItemRoutingTarget), token);
       }
 
       if (newItemRecipeIngredients != null && newItemRecipeIngredients.length > 0 && defaultVariantId != null) {
@@ -1475,7 +1575,8 @@ export const MenuPage = (): JSX.Element => {
                       >
                         Bulk Price Update
                       </DropdownMenuPrimitive.Item>
-                      {kitchenMode !== "SINGULAR" && activeKitchensForBulk.length > 0 ? (
+                      {kitchenMode !== "SINGULAR" &&
+                      (activeKitchensForBulk.length > 0 || stationGroups.length > 0) ? (
                         <DropdownMenuPrimitive.Item
                           className="cursor-pointer rounded px-2 py-2 text-sm outline-none hover:bg-bg-card"
                           onSelect={() => {
@@ -1530,9 +1631,9 @@ export const MenuPage = (): JSX.Element => {
               </div>
             ) : null}
 
-            {kitchenMode !== "SINGULAR" && branchKitchens.length > 0 ? (
+            {kitchenMode !== "SINGULAR" && (branchKitchens.length > 0 || stationGroups.length > 0) ? (
               (() => {
-                const unassigned = items.filter((i) => i.isActive && (i.kitchenId == null || i.kitchenId === 0));
+                const unassigned = items.filter(isMenuItemUnassigned);
                 if (unassigned.length === 0) {
                   return null;
                 }
@@ -1586,11 +1687,12 @@ export const MenuPage = (): JSX.Element => {
                       token={token}
                       kitchenMode={kitchenMode}
                       branchKitchens={branchKitchens}
-                      newItemKitchenId={newItemKitchenId}
-                      onKitchenChange={setNewItemKitchenId}
+                      stationGroups={stationGroups}
+                      newItemRoutingTarget={newItemRoutingTarget}
+                      onRoutingTargetChange={setNewItemRoutingTarget}
                       newItemRecipeIngredients={newItemRecipeIngredients}
                       onOpenRecipeConfigure={() => setNewItemRecipeModalOpen(true)}
-                      kitchenRequired={newItemKitchenRequired}
+                      routingRequired={newItemRoutingRequired}
                       newItemIsTaxable={newItemIsTaxable}
                       onNewItemIsTaxableChange={setNewItemIsTaxable}
                     />
@@ -1644,6 +1746,7 @@ export const MenuPage = (): JSX.Element => {
                         variantSummary={variantSummary(it)}
                         kitchenMode={kitchenMode}
                         branchKitchens={branchKitchens}
+                        stationGroups={stationGroups}
                         recipePreviewNonce={recipePreviewNonce}
                       />
                     ))
@@ -1668,25 +1771,20 @@ export const MenuPage = (): JSX.Element => {
           <div className="w-full max-w-lg rounded-lg border border-bg-modal bg-bg-card p-6 shadow-xl">
             <h3 className="text-lg font-semibold text-fg-white">Bulk Kitchen Assignment</h3>
             <p className="mt-1 text-xs text-fg-muted">
-              Reassign the selected items to a single kitchen. Selecting many at once is helpful when switching modes.
+              Reassign selected items to one kitchen or station group.
             </p>
             <div className="mt-4 space-y-3">
               <div>
-                <Label className="text-fg-muted">Target kitchen</Label>
-                <select
+                <Label className="text-fg-muted">Target kitchen or station group</Label>
+                <ItemRoutingSelect
                   className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm text-fg-white"
                   value={bulkKitchenTarget}
-                  onChange={(e) => setBulkKitchenTarget(e.target.value)}
-                >
-                  <option value="" disabled>
-                    Select a kitchen…
-                  </option>
-                  {activeKitchensForBulk.map((k) => (
-                    <option key={k.id} value={k.id}>
-                      {k.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setBulkKitchenTarget}
+                  branchKitchens={activeKitchensForBulk}
+                  stationGroups={stationGroups}
+                  kitchenMode={kitchenMode}
+                  placeholder="Select assignment…"
+                />
               </div>
               <div className="max-h-48 space-y-2 overflow-y-auto rounded border border-bg-modal p-2">
                 {items.map((it) => (
@@ -1708,7 +1806,7 @@ export const MenuPage = (): JSX.Element => {
                     />
                     <span>
                       {it.name}
-                      {it.kitchenId == null ? (
+                      {it.kitchenId == null && it.stationGroupId == null ? (
                         <span className="ml-1 rounded bg-fg-yellow/15 px-1 text-[10px] text-fg-yellow">unassigned</span>
                       ) : null}
                     </span>
@@ -1727,15 +1825,12 @@ export const MenuPage = (): JSX.Element => {
                   if (!token || !bulkKitchenTarget || bulkKitchenSelection.size === 0) {
                     return;
                   }
+                  const body: Record<string, unknown> = {
+                    item_ids: [...bulkKitchenSelection],
+                    ...applyRoutingValueToPatchBody(bulkKitchenTarget),
+                  };
                   try {
-                    await apiPut(
-                      "/api/menu/items/bulk-kitchen",
-                      {
-                        item_ids: [...bulkKitchenSelection],
-                        kitchen_id: Number.parseInt(bulkKitchenTarget, 10),
-                      },
-                      token
-                    );
+                    await apiPut("/api/menu/items/bulk-kitchen", body, token);
                     addToast("success", "Items reassigned.");
                     setBulkKitchenOpen(false);
                     setBulkKitchenSelection(new Set());
@@ -1916,6 +2011,7 @@ interface ItemCardProps {
   variantSummary: string;
   kitchenMode: KitchenMode;
   branchKitchens: KitchenSummary[];
+  stationGroups: StationGroupSummary[];
   /** Increment after saving a variant recipe so cards refetch ingredient name previews. */
   recipePreviewNonce: number;
 }
@@ -1945,12 +2041,15 @@ function ItemCard({
   variantSummary,
   kitchenMode,
   branchKitchens,
+  stationGroups,
   recipePreviewNonce,
 }: ItemCardProps): JSX.Element {
   const [taxSaving, setTaxSaving] = useState(false);
   const [taxSaved, setTaxSaved] = useState(false);
   const [menuSaving, setMenuSaving] = useState(false);
   const [menuSaved, setMenuSaved] = useState(false);
+  const [routingSaving, setRoutingSaving] = useState(false);
+  const [routingSaved, setRoutingSaved] = useState(false);
   const [confirm, setConfirm] = useState<{
     title: string;
     description: string;
@@ -2002,8 +2101,10 @@ function ItemCard({
     };
   }, [expanded, item.id, token, variantRecipeKey, recipePreviewNonce]);
 
-  const showKitchenHeaderRow = kitchenMode !== "SINGULAR" && branchKitchens.length > 0;
+  const showKitchenHeaderRow =
+    kitchenMode !== "SINGULAR" && (branchKitchens.length > 0 || stationGroups.length > 0);
   const headerKitchen = branchKitchens.find((kk) => kk.id === item.kitchenId);
+  const headerGroup = stationGroups.find((g) => g.id === item.stationGroupId);
 
   const moveVariant = async (v: MenuVariant, dir: -1 | 1): Promise<void> => {
     const list = [...item.variants].sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
@@ -2192,45 +2293,28 @@ function ItemCard({
                   </span>
                 ) : null}
               </div>
-              {showKitchenHeaderRow ? (
-                <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                  <Label htmlFor={`item-kitchen-${item.id}`} className="sr-only">
-                    Kitchen
-                  </Label>
-                  <select
-                    id={`item-kitchen-${item.id}`}
-                    title="Kitchen"
-                    className="h-8 max-w-[10.5rem] rounded-md border border-bg-modal bg-bg-page px-2 text-xs text-fg-white focus:outline-none focus:ring-2 focus:ring-accent sm:max-w-[12rem] sm:text-sm"
-                    value={item.kitchenId != null ? String(item.kitchenId) : ""}
-                    onChange={async (e) => {
-                      const v = e.target.value;
-                      const nextId = v === "" ? null : Number.parseInt(v, 10);
-                      if (nextId === null) {
-                        addToast(
-                          "warning",
-                          "Items cannot be cleared to no kitchen once assigned. Pick a different kitchen instead."
-                        );
-                        return;
-                      }
-                      try {
-                        await onItemPatch(item.id, { kitchen_id: nextId });
-                        addToast("success", "Kitchen updated.");
-                      } catch (err) {
-                        addToast("error", getApiErrorMessage(err, "Could not update kitchen."));
-                      }
-                    }}
-                  >
-                    <option value="" disabled>
-                      Kitchen…
-                    </option>
-                    {branchKitchens.map((k) => (
-                      <option key={k.id} value={k.id} className={!k.is_active ? "text-fg-muted" : undefined}>
-                        {k.name}
-                        {!k.is_active ? " — Inactive" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {showKitchenHeaderRow && !expanded ? (
+                <span
+                  className={cn(
+                    "max-w-[11rem] truncate rounded-md border px-2 py-1 text-[11px]",
+                    isMenuItemUnassigned(item)
+                      ? "border-fg-yellow/50 text-fg-yellow"
+                      : "border-bg-modal text-fg-muted"
+                  )}
+                  title={
+                    headerGroup
+                      ? stationGroupOptionLabel(headerGroup)
+                      : headerKitchen
+                        ? headerKitchen.name
+                        : "Unassigned"
+                  }
+                >
+                  {headerGroup
+                    ? stationGroupOptionLabel(headerGroup)
+                    : headerKitchen
+                      ? headerKitchen.name
+                      : "Unassigned"}
+                </span>
               ) : null}
             </div>
             <p className="mt-0.5 text-sm text-fg-muted">{variantSummary}</p>
@@ -2239,8 +2323,8 @@ function ItemCard({
                 This kitchen is inactive. KOTs use the fallback kitchen until it is reactivated.
               </p>
             ) : null}
-            {showKitchenHeaderRow && item.kitchenId == null && item.isActive ? (
-              <p className="mt-0.5 text-[11px] text-fg-yellow">Required — KOTs are rejected without an assignment.</p>
+            {showKitchenHeaderRow && isMenuItemUnassigned(item) ? (
+              <p className="mt-0.5 text-[11px] text-fg-yellow">No kitchen assigned — KOTs will be blocked for this item.</p>
             ) : null}
           </div>
           <Button type="button" size="icon" variant="ghost" className="shrink-0" aria-label={expanded ? "Collapse" : "Expand"} onClick={() => onExpandToggle()}>
@@ -2254,6 +2338,55 @@ function ItemCard({
               <p className="text-sm text-fg-yellow">
                 Item is disabled — all variants are hidden from POS regardless of their individual settings
               </p>
+            ) : null}
+            {showKitchenHeaderRow ? (
+              <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-xs font-medium uppercase tracking-wide text-fg-muted">Kitchen routing</h3>
+                  {routingSaving ? <span className="text-xs text-fg-muted">Saving…</span> : null}
+                  {routingSaved ? <span className="text-xs text-fg-green">Saved</span> : null}
+                </div>
+                <ItemRoutingSelect
+                  id={`item-routing-${item.id}`}
+                  className={`h-9 w-full max-w-md rounded-md border bg-bg-page px-3 text-sm text-fg-white focus:outline-none focus:ring-2 focus:ring-accent ${
+                    isMenuItemUnassigned(item) ? "border-fg-yellow" : "border-bg-modal"
+                  }`}
+                  value={itemRoutingSelectValue(item)}
+                  branchKitchens={branchKitchens}
+                  stationGroups={stationGroups}
+                  kitchenMode={kitchenMode}
+                  onChange={async (v) => {
+                    if (!v) {
+                      addToast("warning", "Pick a kitchen or station group — assignment cannot be cleared.");
+                      return;
+                    }
+                    setRoutingSaving(true);
+                    try {
+                      await onItemPatch(item.id, applyRoutingValueToPatchBody(v));
+                      setRoutingSaved(true);
+                      window.setTimeout(() => setRoutingSaved(false), 1200);
+                    } catch (err) {
+                      addToast("error", getApiErrorMessage(err, "Could not update assignment."));
+                    } finally {
+                      setRoutingSaving(false);
+                    }
+                  }}
+                />
+                {headerKitchen && !headerKitchen.is_active ? (
+                  <p className="text-xs text-fg-muted">
+                    This kitchen is inactive. KOTs use the fallback kitchen until it is reactivated.
+                  </p>
+                ) : null}
+                {isMenuItemUnassigned(item) ? (
+                  <p className="text-xs text-fg-yellow">No kitchen or station group assigned — KOTs will be blocked.</p>
+                ) : null}
+                {headerGroup ? (
+                  <p className="text-xs text-fg-muted">
+                    KOTs route via <span className="text-fg-white">{headerGroup.name}</span> (
+                    {formatRoutingStrategyLabel(headerGroup.routing_strategy)}).
+                  </p>
+                ) : null}
+              </div>
             ) : null}
             <div>
               <h3 className="text-xs font-medium uppercase tracking-wide text-fg-muted">Variants</h3>

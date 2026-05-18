@@ -236,6 +236,18 @@ export const handleOrdersHistoryGet = (req: Request, res: Response): void => {
     params.push(term, term, term, term);
   }
 
+  // Bare PENDING shells (customer captured, no items/KOT yet) are not real orders for history.
+  whereParts.push(`(
+    EXISTS (
+      SELECT 1 FROM order_items oi
+      WHERE oi.order_id = o.id AND oi.is_cancelled = 0
+    )
+    OR EXISTS (
+      SELECT 1 FROM kot_batches kb
+      WHERE kb.order_id = o.id
+    )
+  )`);
+
   const whereSql = whereParts.join(" AND ");
 
   const countSql = `SELECT COUNT(*) AS c FROM orders o WHERE ${whereSql}`;

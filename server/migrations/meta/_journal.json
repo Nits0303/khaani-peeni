@@ -269,10 +269,24 @@
       "breakpoints": true
     },
     {
-      "idx": 38,
+      "idx": 39,
       "version": "7",
-      "when": 1779600000000,
-      "tag": "0038_sprint28a_kitchen_routing",
+      "when": 1779700000000,
+      "tag": "0039_sprint29_kitchen_rebuild",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1779800000000,
+      "tag": "0040_notification_preferences",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1779900000000,
+      "tag": "0041_dedupe_manager_roles",
       "breakpoints": true
     }
   ]

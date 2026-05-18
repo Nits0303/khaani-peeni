@@ -88,9 +88,9 @@ export const NoticesSection = (): JSX.Element => {
       {loading ? (
         <div className="h-20 animate-pulse rounded bg-bg-modal" />
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-bg-modal bg-bg-card">
+        <div className="overflow-x-auto rounded-xl border border-line bg-bg-card">
           <table className="min-w-full text-sm">
-            <thead className="border-b border-bg-modal bg-bg-page/40 text-left text-fg-muted">
+            <thead className="border-b border-line bg-bg-page/40 text-left text-fg-muted">
               <tr>
                 <th className="px-3 py-2">Title</th>
                 <th className="px-3 py-2">Priority</th>
@@ -102,7 +102,7 @@ export const NoticesSection = (): JSX.Element => {
             </thead>
             <tbody>
               {rows.map((n) => (
-                <tr key={n.id} className="border-b border-bg-modal/60">
+                <tr key={n.id} className="border-b border-line/60">
                   <td className="px-3 py-2 text-fg-white">{n.title}</td>
                   <td className="px-3 py-2">
                     <span className={`rounded px-2 py-0.5 text-xs ${badgeCls(n.priority)}`}>{n.priority}</span>
@@ -254,7 +254,7 @@ function NoticeEditor({
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-2xl -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-2xl -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-modal p-6 shadow-xl">
           <Dialog.Title className="text-lg font-semibold text-fg-white">
             {initial ? "Edit Notice" : "Add Notice"}
           </Dialog.Title>
@@ -266,7 +266,7 @@ function NoticeEditor({
             <div>
               <Label>Body</Label>
               <textarea
-                className="mt-1 min-h-[130px] w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white"
+                className="mt-1 min-h-[130px] w-full rounded-md border border-line bg-bg-card px-3 py-2 text-sm text-fg-white"
                 placeholder="Write your announcement here..."
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
@@ -276,7 +276,7 @@ function NoticeEditor({
               <div>
                 <Label>Priority</Label>
                 <select
-                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm"
+                  className="mt-1 w-full rounded-md border border-line bg-bg-card px-3 py-2 text-sm"
                   value={priority}
                   onChange={(e) => setPriority(e.target.value as NoticePriority)}
                 >
@@ -315,7 +315,7 @@ function NoticeEditor({
               </div>
               <div className="grid grid-cols-2 gap-2">
                 {roles.map((r) => (
-                  <label key={r.id} className="inline-flex items-center gap-2 rounded border border-bg-modal px-2 py-1 text-sm">
+                  <label key={r.id} className="inline-flex items-center gap-2 rounded border border-line px-2 py-1 text-sm">
                     <input type="checkbox" checked={visible.includes(r.id)} onChange={() => toggleRole(r.id)} />
                     {r.name}
                   </label>

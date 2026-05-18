@@ -650,6 +650,7 @@ router.get("/", (req, res) => {
     eq(orders.serviceDate, serviceDate),
     inArray(orders.status, [...GRID_ACTIVE_STATUSES] as unknown as string[]),
     noActiveReceipt,
+    ne(kotBatches.deliveryStatus, "VOID"),
   ];
   if (kotStatusQ === "QUEUED") {
     kotWhereParts.push(inArray(kotBatches.deliveryStatus, ["QUEUED", "FAILED"]));

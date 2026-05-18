@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { getDb, getSqlite } from "../db";
-import { kitchens } from "../db/schema/kitchens";
+import { kitchens, stationGroups } from "../db/schema/kitchens";
 import { categories, items, modifiers, variants } from "../db/schema/menu";
 import { orderItemModifiers, orderItems } from "../db/schema/orders";
 import { insertAuditLog } from "../lib/audit-log";
@@ -536,14 +536,15 @@ router.put("/items/bulk-kitchen", (req, res) => {
   const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
   const idsRaw = body.item_ids;
   const kitchenIdRaw = body.kitchen_id;
-  if (!Array.isArray(idsRaw) || idsRaw.length === 0) {
-    sendError(res, 400, "INVALID_BODY", "item_ids must be a non-empty array.");
+  const groupIdRaw = body.station_group_id;
+  const hasKitchen = kitchenIdRaw !== undefined && kitchenIdRaw !== null;
+  const hasGroup = groupIdRaw !== undefined && groupIdRaw !== null;
+  if (hasKitchen === hasGroup) {
+    sendError(res, 400, "INVALID_BODY", "Provide exactly one of kitchen_id or station_group_id.");
     return;
   }
-  const kitchenIdNum =
-    typeof kitchenIdRaw === "number" ? kitchenIdRaw : Number.parseInt(String(kitchenIdRaw ?? ""), 10);
-  if (!Number.isInteger(kitchenIdNum)) {
-    sendError(res, 400, "INVALID_BODY", "kitchen_id is required.");
+  if (!Array.isArray(idsRaw) || idsRaw.length === 0) {
+    sendError(res, 400, "INVALID_BODY", "item_ids must be a non-empty array.");
     return;
   }
   const itemIds = [
@@ -554,21 +555,49 @@ router.put("/items/bulk-kitchen", (req, res) => {
     return;
   }
   const db = getDb();
-  const kitchen = db
-    .select({ id: kitchens.id, isActive: kitchens.isActive })
-    .from(kitchens)
-    .where(and(eq(kitchens.id, kitchenIdNum), eq(kitchens.branchId, branchId)))
-    .get();
-  if (!kitchen) {
-    sendError(res, 400, "INVALID_KITCHEN", "Selected kitchen does not exist for this branch.");
-    return;
-  }
-  if (kitchen.isActive !== 1) {
-    sendError(res, 400, "KITCHEN_INACTIVE", "Selected kitchen is inactive.");
-    return;
+  let kitchenIdNum: number | null = null;
+  let stationGroupIdNum: number | null = null;
+  if (hasKitchen) {
+    kitchenIdNum =
+      typeof kitchenIdRaw === "number" ? kitchenIdRaw : Number.parseInt(String(kitchenIdRaw ?? ""), 10);
+    if (!Number.isInteger(kitchenIdNum)) {
+      sendError(res, 400, "INVALID_BODY", "kitchen_id must be an integer.");
+      return;
+    }
+    const kitchen = db
+      .select({ id: kitchens.id, isActive: kitchens.isActive })
+      .from(kitchens)
+      .where(and(eq(kitchens.id, kitchenIdNum), eq(kitchens.branchId, branchId)))
+      .get();
+    if (!kitchen) {
+      sendError(res, 400, "INVALID_KITCHEN", "Selected kitchen does not exist for this branch.");
+      return;
+    }
+    if (kitchen.isActive !== 1) {
+      sendError(res, 400, "KITCHEN_INACTIVE", "Selected kitchen is inactive.");
+      return;
+    }
+  } else {
+    stationGroupIdNum =
+      typeof groupIdRaw === "number" ? groupIdRaw : Number.parseInt(String(groupIdRaw ?? ""), 10);
+    if (!Number.isInteger(stationGroupIdNum)) {
+      sendError(res, 400, "INVALID_BODY", "station_group_id must be an integer.");
+      return;
+    }
+    const grp = db
+      .select({ id: stationGroups.id })
+      .from(stationGroups)
+      .where(
+        and(eq(stationGroups.id, stationGroupIdNum), eq(stationGroups.branchId, branchId), eq(stationGroups.isActive, 1))
+      )
+      .get();
+    if (!grp) {
+      sendError(res, 400, "INVALID_STATION_GROUP", "Selected station group does not exist for this branch.");
+      return;
+    }
   }
   const before = db
-    .select({ id: items.id, kitchenId: items.kitchenId })
+    .select({ id: items.id, kitchenId: items.kitchenId, stationGroupId: items.stationGroupId })
     .from(items)
     .where(and(eq(items.branchId, branchId), inArray(items.id, itemIds)))
     .all();
@@ -576,15 +605,28 @@ router.put("/items/bulk-kitchen", (req, res) => {
     sendError(res, 400, "INVALID_BODY", "One or more items do not belong to this branch.");
     return;
   }
-  const toChange = before.filter((r) => (r.kitchenId ?? null) !== kitchenIdNum).map((r) => r.id);
+  const toChange = before
+    .filter((r) =>
+      kitchenIdNum != null
+        ? (r.kitchenId ?? null) !== kitchenIdNum || (r.stationGroupId ?? null) !== null
+        : (r.stationGroupId ?? null) !== stationGroupIdNum || (r.kitchenId ?? null) !== null
+    )
+    .map((r) => r.id);
 
   const sqlite = getSqlite();
   sqlite.transaction(() => {
     if (toChange.length > 0) {
-      db.update(items)
-        .set({ kitchenId: kitchenIdNum, updatedAt: sql`(datetime('now'))` })
-        .where(and(eq(items.branchId, branchId), inArray(items.id, toChange)))
-        .run();
+      if (kitchenIdNum != null) {
+        db.update(items)
+          .set({ kitchenId: kitchenIdNum, stationGroupId: null, updatedAt: sql`(datetime('now'))` })
+          .where(and(eq(items.branchId, branchId), inArray(items.id, toChange)))
+          .run();
+      } else if (stationGroupIdNum != null) {
+        db.update(items)
+          .set({ stationGroupId: stationGroupIdNum, kitchenId: null, updatedAt: sql`(datetime('now'))` })
+          .where(and(eq(items.branchId, branchId), inArray(items.id, toChange)))
+          .run();
+      }
     }
   })();
 
@@ -595,14 +637,20 @@ router.put("/items/bulk-kitchen", (req, res) => {
     entityType: "item",
     entityId: null,
     oldValue: null,
-    newValue: { kitchen_id: kitchenIdNum, item_ids: itemIds, changed_count: toChange.length },
+    newValue: {
+      kitchen_id: kitchenIdNum,
+      station_group_id: stationGroupIdNum,
+      item_ids: itemIds,
+      changed_count: toChange.length,
+    },
   });
   recordSyncEventFromRequest(req, "KITCHEN_UPDATED", {
     branch_id: branchId,
     kitchen_id: kitchenIdNum,
+    station_group_id: stationGroupIdNum,
     bulk_item_count: toChange.length,
   });
-  emitKitchenUpdated({ branch_id: branchId, kitchen_id: kitchenIdNum });
+  emitKitchenUpdated({ branch_id: branchId, kitchen_id: kitchenIdNum ?? undefined });
   for (const iid of toChange) {
     emitMenuChanged("item", iid, "UPDATED");
   }
@@ -662,6 +710,7 @@ router.get("/items", (req, res) => {
       isActive: Boolean(itemRow.isActive),
       sortOrder: itemRow.sortOrder,
       kitchenId: itemRow.kitchenId ?? null,
+      stationGroupId: itemRow.stationGroupId ?? null,
       incomplete,
       incompleteReason,
       variants: vRows.map(mapVariantRow),
@@ -837,7 +886,7 @@ router.put("/items/:id", (req, res) => {
     return;
   }
   const updates: Partial<
-    Pick<typeof items.$inferInsert, "name" | "isTaxable" | "showInMenu" | "isActive" | "sortOrder" | "kitchenId">
+    Pick<typeof items.$inferInsert, "name" | "isTaxable" | "showInMenu" | "isActive" | "sortOrder" | "kitchenId" | "stationGroupId">
   > = {};
   if (typeof body.name === "string") {
     const n = toDisplayName(body.name);
@@ -864,11 +913,47 @@ router.put("/items/:id", (req, res) => {
     }
     updates.sortOrder = so;
   }
-  // Sprint 28 — kitchen assignment. The field is only meaningful in FLOOR_LOCKED /
-  // UNIVERSAL mode, but we accept and persist the value in any mode so admins don't
-  // lose their setup when they toggle modes. Once assigned, the value can only be
-  // changed to another kitchen — explicit null is rejected.
-  if (Object.prototype.hasOwnProperty.call(body, "kitchen_id")) {
+  const hasKitchen = Object.prototype.hasOwnProperty.call(body, "kitchen_id");
+  const hasGroup = Object.prototype.hasOwnProperty.call(body, "station_group_id");
+  if (hasKitchen && hasGroup) {
+    sendError(res, 400, "INVALID_BODY", "Send only one of kitchen_id or station_group_id.");
+    return;
+  }
+  // Sprint 29 — station group assignment (XOR with kitchen_id).
+  if (hasGroup) {
+    const rawG = body.station_group_id;
+    if (rawG === null) {
+      sendError(
+        res,
+        400,
+        "INVALID_BODY",
+        "Station group assignment cannot be cleared via null. Assign a kitchen instead."
+      );
+      return;
+    }
+    const gid = typeof rawG === "number" ? rawG : Number.parseInt(String(rawG ?? ""), 10);
+    if (!Number.isInteger(gid)) {
+      sendError(res, 400, "INVALID_BODY", "station_group_id must be an integer.");
+      return;
+    }
+    if (current.branchId == null) {
+      sendError(res, 400, "BRANCH_CONTEXT_REQUIRED", "Item has no branch — cannot assign a station group.");
+      return;
+    }
+    const grp = db
+      .select({ id: stationGroups.id })
+      .from(stationGroups)
+      .where(and(eq(stationGroups.id, gid), eq(stationGroups.branchId, current.branchId), eq(stationGroups.isActive, 1)))
+      .get();
+    if (!grp) {
+      sendError(res, 400, "INVALID_STATION_GROUP", "Selected station group does not exist for this branch.");
+      return;
+    }
+    updates.stationGroupId = gid;
+    updates.kitchenId = null;
+  }
+  // Sprint 28/29 — kitchen assignment …
+  if (hasKitchen) {
     const raw = body.kitchen_id;
     if (raw === null) {
       sendError(
@@ -902,6 +987,7 @@ router.put("/items/:id", (req, res) => {
       return;
     }
     updates.kitchenId = parsed;
+    updates.stationGroupId = null;
   }
   if (Object.keys(updates).length === 0) {
     sendError(res, 400, "NO_CHANGES", "No valid fields to update.");
@@ -960,23 +1046,32 @@ router.put("/items/:id", (req, res) => {
   // Sprint 28 — separate audit row when the kitchen assignment actually changes.
   // Keeps the existing "meaningful-change-only" audit rule intact and lets admins
   // trace kitchen routing decisions independently of other item edits.
-  if ((updated.kitchenId ?? null) !== (current.kitchenId ?? null)) {
+  const kitchenRouteChanged =
+    (updated.kitchenId ?? null) !== (current.kitchenId ?? null) ||
+    (updated.stationGroupId ?? null) !== (current.stationGroupId ?? null);
+  if (kitchenRouteChanged) {
     insertAuditLog({
       userId,
       branchId: current.branchId,
       action: "ITEM_KITCHEN_ASSIGNED",
       entityType: "item",
       entityId: id,
-      oldValue: { kitchen_id: current.kitchenId ?? null },
-      newValue: { kitchen_id: updated.kitchenId ?? null },
+      oldValue: { kitchen_id: current.kitchenId ?? null, station_group_id: current.stationGroupId ?? null },
+      newValue: { kitchen_id: updated.kitchenId ?? null, station_group_id: updated.stationGroupId ?? null },
     });
     if (current.branchId) {
       recordSyncEventFromRequest(req, "KITCHEN_UPDATED", {
         branch_id: current.branchId,
         item_id: id,
         kitchen_id: updated.kitchenId ?? null,
+        station_group_id: updated.stationGroupId ?? null,
       });
-      emitKitchenUpdated({ branch_id: current.branchId, item_id: id, kitchen_id: updated.kitchenId ?? null });
+      emitKitchenUpdated({
+        branch_id: current.branchId,
+        item_id: id,
+        kitchen_id: updated.kitchenId ?? null,
+        station_group_id: updated.stationGroupId ?? null,
+      });
     }
     emitMenuChanged("item", id, "UPDATED");
   }
@@ -992,6 +1087,7 @@ router.put("/items/:id", (req, res) => {
     isActive: Boolean(updated.isActive),
     sortOrder: updated.sortOrder,
     kitchenId: updated.kitchenId ?? null,
+    stationGroupId: updated.stationGroupId ?? null,
     incomplete,
     incompleteReason,
     variants: vRows.map(mapVariantRow),

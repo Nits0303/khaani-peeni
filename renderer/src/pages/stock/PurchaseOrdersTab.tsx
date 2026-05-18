@@ -251,7 +251,7 @@ export const PurchaseOrdersTab = ({ canManage }: { canManage: boolean }): JSX.El
               key={k}
               type="button"
               className={cn(
-                "rounded-full border border-bg-modal px-3 py-1 text-xs font-medium transition-colors",
+                "rounded-full border border-line px-3 py-1 text-xs font-medium transition-colors",
                 statusFilter === k
                   ? "bg-accent text-bg-page"
                   : "bg-bg-card text-fg-muted hover:text-fg-white"
@@ -284,7 +284,7 @@ export const PurchaseOrdersTab = ({ canManage }: { canManage: boolean }): JSX.El
         </div>
       </div>
 
-      <div className="flex flex-wrap items-end gap-2 rounded-lg border border-bg-modal bg-bg-card p-3 text-sm">
+      <div className="flex flex-wrap items-end gap-2 rounded-lg border border-line bg-bg-card p-3 text-sm">
         <div className="flex flex-col gap-1">
           <Label className="text-xs uppercase tracking-wide text-fg-muted">Supplier</Label>
           <select
@@ -293,7 +293,7 @@ export const PurchaseOrdersTab = ({ canManage }: { canManage: boolean }): JSX.El
               setSupplierFilter(e.target.value);
               setPage(1);
             }}
-            className="h-9 rounded-md border border-bg-modal bg-bg-page px-2 text-sm text-fg-white"
+            className="h-9 rounded-md border border-line bg-bg-page px-2 text-sm text-fg-white"
           >
             <option value="">All suppliers</option>
             {suppliers.map((s) => (
@@ -375,7 +375,7 @@ export const PurchaseOrdersTab = ({ canManage }: { canManage: boolean }): JSX.El
         ) : null}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-bg-modal bg-bg-card">
+      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-bg-card">
         {loading ? (
           <div className="p-8 text-center text-fg-muted">Loading purchase orders…</div>
         ) : rows.length === 0 ? (
@@ -397,7 +397,7 @@ export const PurchaseOrdersTab = ({ canManage }: { canManage: boolean }): JSX.El
               {rows.map((r) => (
                 <tr
                   key={r.id}
-                  className="cursor-pointer border-t border-bg-modal/50 hover:bg-bg-page/40"
+                  className="cursor-pointer border-t border-line/50 hover:bg-bg-page/40"
                   onClick={() => setActiveDetailId(r.id)}
                 >
                   <td className="px-4 py-3 font-mono text-fg-white">{r.po_number}</td>
@@ -594,7 +594,7 @@ const PoDetailView = ({
         Back to purchase orders
       </Button>
 
-      <div className="rounded-xl border border-bg-modal bg-bg-card p-5">
+      <div className="rounded-xl border border-line bg-bg-card p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="font-mono text-2xl font-semibold text-fg-yellow">{po.po_number}</h2>
@@ -616,14 +616,14 @@ const PoDetailView = ({
           </div>
         </div>
         {po.notes ? (
-          <div className="mt-4 rounded-md border border-bg-modal/60 bg-bg-page/30 p-3 text-sm text-fg-muted">
+          <div className="mt-4 rounded-md border border-line/60 bg-bg-page/30 p-3 text-sm text-fg-muted">
             <span className="font-medium text-fg-white">Notes: </span>
             {po.notes}
           </div>
         ) : null}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-bg-modal bg-bg-card">
+      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-bg-card">
         <table className="w-full text-sm">
           <thead className="sticky top-0 bg-bg-page/40 text-xs uppercase tracking-wide text-fg-muted">
             <tr>
@@ -637,7 +637,7 @@ const PoDetailView = ({
           </thead>
           <tbody>
             {po.items.map((it) => (
-              <tr key={it.id ?? it.ingredient_id} className="border-t border-bg-modal/50">
+              <tr key={it.id ?? it.ingredient_id} className="border-t border-line/50">
                 <td className="px-4 py-3 text-fg-white">{it.ingredient_name}</td>
                 <td className="px-4 py-3 text-fg-muted">{it.ingredient_unit}</td>
                 <td className="px-4 py-3 text-right text-fg-white">{it.quantity_ordered}</td>
@@ -672,7 +672,7 @@ const PoDetailView = ({
         </table>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-bg-modal/60 pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-4">
         <div className="text-sm text-fg-muted">
           Status: <span className={cn("rounded px-2 py-0.5 text-xs", pillClass)}>{statusLabel}</span>
         </div>
@@ -935,8 +935,8 @@ const CreatePoModal = ({
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] flex max-h-[92vh] w-full max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-bg-modal bg-bg-modal shadow-xl">
-          <div className="flex items-center justify-between border-b border-bg-modal/70 p-5">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] flex max-h-[92vh] w-full max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-line bg-bg-modal shadow-xl">
+          <div className="flex items-center justify-between border-b border-line/70 p-5">
             <Dialog.Title className="text-lg font-semibold text-fg-yellow">
               {editing ? `Edit ${editing.po_number}` : "Create purchase order"}
             </Dialog.Title>
@@ -949,7 +949,7 @@ const CreatePoModal = ({
               <div>
                 <Label className="text-fg-muted">Supplier *</Label>
                 <select
-                  className="mt-1 h-10 w-full rounded-md border border-bg-modal bg-bg-card px-3 text-sm text-fg-white"
+                  className="mt-1 h-10 w-full rounded-md border border-line bg-bg-card px-3 text-sm text-fg-white"
                   value={supplierId}
                   onChange={(e) => setSupplierId(e.target.value)}
                 >
@@ -976,7 +976,7 @@ const CreatePoModal = ({
             <div>
               <Label className="text-fg-muted">Notes</Label>
               <textarea
-                className="mt-1 w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white placeholder:text-fg-muted focus:outline-none focus:ring-2 focus:ring-accent"
+                className="mt-1 w-full rounded-md border border-line bg-bg-card px-3 py-2 text-sm text-fg-white placeholder:text-fg-muted focus:outline-none focus:ring-2 focus:ring-accent"
                 rows={2}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
@@ -1001,12 +1001,12 @@ const CreatePoModal = ({
                     return Math.round(q * u * 100);
                   })();
                   return (
-                    <div key={r.key} className="rounded-md border border-bg-modal/60 bg-bg-card p-3">
+                    <div key={r.key} className="rounded-md border border-line/60 bg-bg-card p-3">
                       <div className="grid grid-cols-12 items-end gap-2">
                         <div className="col-span-5">
                           <Label className="text-xs uppercase tracking-wide text-fg-muted">Item</Label>
                           {r.ingredient_id !== null ? (
-                            <div className="mt-1 flex items-center justify-between rounded-md border border-bg-modal bg-bg-page px-3 py-2">
+                            <div className="mt-1 flex items-center justify-between rounded-md border border-line bg-bg-page px-3 py-2">
                               <div>
                                 <p className="text-sm font-medium text-fg-white">{r.ingredient_name}</p>
                                 <p className="text-xs text-fg-muted">{r.ingredient_unit}</p>
@@ -1044,7 +1044,7 @@ const CreatePoModal = ({
                                 }}
                               />
                               {activeSearch === r.key ? (
-                                <div className="absolute z-10 mt-1 max-h-80 w-full overflow-y-auto rounded-md border border-bg-modal bg-bg-card shadow-lg">
+                                <div className="absolute z-10 mt-1 max-h-80 w-full overflow-y-auto rounded-md border border-line bg-bg-card shadow-lg">
                                   {filteredIngredients.length === 0 ? (
                                     <p className="p-3 text-sm text-fg-muted">No ingredients match.</p>
                                   ) : (
@@ -1119,7 +1119,7 @@ const CreatePoModal = ({
             </div>
           </div>
 
-          <div className="flex items-center justify-between border-t border-bg-modal/70 p-4">
+          <div className="flex items-center justify-between border-t border-line/70 p-4">
             <div className="text-sm text-fg-muted">
               Total: <span className="font-semibold text-fg-white">{formatMoney(currencySymbol, total)}</span>
             </div>

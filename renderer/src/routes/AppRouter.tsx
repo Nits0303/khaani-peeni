@@ -9,6 +9,7 @@ import { MenuPage } from "@renderer/pages/MenuPage";
 import { SetupWizard } from "@renderer/pages/SetupWizard";
 import { BusinessConfigurationSection } from "@renderer/pages/settings/BusinessConfigurationSection";
 import { AuditLogsSection } from "@renderer/pages/settings/AuditLogsSection";
+import { NotificationPreferencesSection } from "@renderer/pages/settings/NotificationPreferencesSection";
 import { BillingPreferencesSection } from "@renderer/pages/settings/BillingPreferencesSection";
 import { LoyaltyProgrammeSection } from "@renderer/pages/settings/LoyaltyProgrammeSection";
 import { PromoRulesSection } from "@renderer/pages/settings/PromoRulesSection";
@@ -273,6 +274,14 @@ const AppRoutes = (): JSX.Element => {
               element={
                 <ProtectedPage anyOfPermissions={["CAN_CONFIGURE_SETTINGS", "CAN_VIEW_AUDIT_LOGS"]}>
                   <AuditLogsSection />
+                </ProtectedPage>
+              }
+            />
+            <Route
+              path="notifications"
+              element={
+                <ProtectedPage permission="CAN_CONFIGURE_SETTINGS">
+                  <NotificationPreferencesSection />
                 </ProtectedPage>
               }
             />

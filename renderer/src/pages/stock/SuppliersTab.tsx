@@ -168,7 +168,7 @@ export const SuppliersTab = ({ canManage }: { canManage: boolean }): JSX.Element
               type="checkbox"
               checked={showInactive}
               onChange={(e) => setShowInactive(e.target.checked)}
-              className="rounded border-bg-modal bg-bg-card"
+              className="rounded border-line bg-bg-card"
             />
             Show inactive
           </label>
@@ -190,7 +190,7 @@ export const SuppliersTab = ({ canManage }: { canManage: boolean }): JSX.Element
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-bg-modal bg-bg-card">
+      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-bg-card">
         {loading ? (
           <div className="p-8 text-center text-fg-muted">Loading suppliers…</div>
         ) : filtered.length === 0 ? (
@@ -222,7 +222,7 @@ export const SuppliersTab = ({ canManage }: { canManage: boolean }): JSX.Element
                 <tr
                   key={r.id}
                   className={cn(
-                    "border-t border-bg-modal/50",
+                    "border-t border-line/50",
                     !r.is_active && "opacity-55"
                   )}
                 >
@@ -399,8 +399,8 @@ const SupplierFormModal = ({
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal shadow-xl">
-          <div className="flex items-center justify-between border-b border-bg-modal/70 p-5">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-modal shadow-xl">
+          <div className="flex items-center justify-between border-b border-line/70 p-5">
             <Dialog.Title className="text-lg font-semibold text-fg-yellow">
               {mode === "add" ? "Add supplier" : `Edit supplier — ${initial?.name ?? ""}`}
             </Dialog.Title>
@@ -430,7 +430,7 @@ const SupplierFormModal = ({
             <div>
               <Label className="text-fg-muted">Address</Label>
               <textarea
-                className="mt-1 w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white placeholder:text-fg-muted focus:outline-none focus:ring-2 focus:ring-accent"
+                className="mt-1 w-full rounded-md border border-line bg-bg-card px-3 py-2 text-sm text-fg-white placeholder:text-fg-muted focus:outline-none focus:ring-2 focus:ring-accent"
                 rows={3}
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
@@ -451,7 +451,7 @@ const SupplierFormModal = ({
             <div>
               <Label className="text-fg-muted">Payment terms</Label>
               <select
-                className="mt-1 h-10 w-full rounded-md border border-bg-modal bg-bg-card px-3 text-sm text-fg-white focus:outline-none focus:ring-2 focus:ring-accent"
+                className="mt-1 h-10 w-full rounded-md border border-line bg-bg-card px-3 text-sm text-fg-white focus:outline-none focus:ring-2 focus:ring-accent"
                 value={paymentTerms ?? ""}
                 onChange={(e) => setPaymentTerms(e.target.value)}
               >
@@ -463,7 +463,7 @@ const SupplierFormModal = ({
               </select>
             </div>
           </div>
-          <div className="flex justify-end gap-2 border-t border-bg-modal/70 p-4">
+          <div className="flex justify-end gap-2 border-t border-line/70 p-4">
             <Button type="button" variant="secondary" onClick={onClose}>
               Cancel
             </Button>

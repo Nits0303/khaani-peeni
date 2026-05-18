@@ -29,6 +29,7 @@ import {
 import { useToast } from "@renderer/hooks/useToast";
 import { useAuthStore } from "@renderer/stores/auth-store";
 import { cn } from "@renderer/lib/utils";
+import { KITCHEN_MODE_DESCRIPTION, KITCHEN_MODE_LABEL } from "@renderer/lib/kitchen-routing-labels";
 
 type KitchenMode = "SINGULAR" | "FLOOR_LOCKED" | "UNIVERSAL";
 
@@ -59,6 +60,14 @@ interface DeactivationImpact {
   available_fallback_kitchens: { id: number; name: string }[];
 }
 
+interface StationGroupRow {
+  id: number;
+  name: string;
+  routing_strategy: string;
+  is_active: boolean;
+  members: { kitchen_id: number; kitchen_name: string }[];
+}
+
 interface ConfigPayload {
   mode: KitchenMode;
   unassigned_item_count: number;
@@ -78,19 +87,8 @@ interface AssignableStaffRow {
   current_kitchen_name: string | null;
 }
 
-const MODE_LABEL: Record<KitchenMode, string> = {
-  SINGULAR: "Singular",
-  FLOOR_LOCKED: "Floor-Locked",
-  UNIVERSAL: "Universal",
-};
-
-const MODE_DESCRIPTIONS: Record<KitchenMode, string> = {
-  SINGULAR: "One kitchen for everything. KOTs are routed to a single station.",
-  FLOOR_LOCKED:
-    "Each kitchen serves a specific floor. KOTs from dine-in tables are routed by floor; takeaway and delivery follow item assignments.",
-  UNIVERSAL:
-    "Kitchens are dedicated to item categories (e.g. Cold, Hot, Bakery). KOTs are routed purely by item assignment regardless of floor.",
-};
+const MODE_LABEL = KITCHEN_MODE_LABEL;
+const MODE_DESCRIPTIONS = KITCHEN_MODE_DESCRIPTION;
 
 export const KitchenManagementSection = (): JSX.Element | null => {
   const token = useAuthStore((s) => s.token);
@@ -102,6 +100,7 @@ export const KitchenManagementSection = (): JSX.Element | null => {
   const [loading, setLoading] = useState(true);
   const [config, setConfig] = useState<ConfigPayload | null>(null);
   const [kitchens, setKitchens] = useState<KitchenRow[]>([]);
+  const [stationGroups, setStationGroups] = useState<StationGroupRow[]>([]);
   const [floors, setFloors] = useState<FloorRow[]>([]);
   const [activeMenuId, setActiveMenuId] = useState<number | null>(null);
   /** Kitchen card that currently has the ⋮ menu open — used to close only on outside click. */
@@ -240,20 +239,65 @@ export const KitchenManagementSection = (): JSX.Element | null => {
   const [staffSelected, setStaffSelected] = useState<Set<number>>(new Set());
   const [staffSaving, setStaffSaving] = useState(false);
 
+  const [sgModalOpen, setSgModalOpen] = useState(false);
+  const [sgEditing, setSgEditing] = useState<StationGroupRow | null>(null);
+  const [sgDeleteConfirm, setSgDeleteConfirm] = useState(false);
+  const [sgName, setSgName] = useState("");
+  const [sgStrategy, setSgStrategy] = useState<"ROUND_ROBIN" | "LEAST_LOADED" | "MANUAL">("MANUAL");
+  const [sgKitchenIds, setSgKitchenIds] = useState<Set<number>>(new Set());
+  const [sgSaving, setSgSaving] = useState(false);
+  const [sgDeleting, setSgDeleting] = useState(false);
+
+  const resetSgForm = (): void => {
+    setSgEditing(null);
+    setSgDeleteConfirm(false);
+    setSgName("");
+    setSgStrategy("MANUAL");
+    setSgKitchenIds(new Set());
+  };
+
+  const openSgAdd = (): void => {
+    resetSgForm();
+    setSgModalOpen(true);
+  };
+
+  const openSgEdit = (group: StationGroupRow): void => {
+    if (!canManage) return;
+    setSgEditing(group);
+    setSgDeleteConfirm(false);
+    setSgName(group.name);
+    setSgStrategy(
+      group.routing_strategy === "ROUND_ROBIN" || group.routing_strategy === "LEAST_LOADED"
+        ? group.routing_strategy
+        : "MANUAL"
+    );
+    setSgKitchenIds(new Set(group.members.map((m) => m.kitchen_id)));
+    setSgModalOpen(true);
+  };
+
+  const handleSgModalOpenChange = (open: boolean): void => {
+    setSgModalOpen(open);
+    if (!open) {
+      resetSgForm();
+    }
+  };
+
   const loadAll = useCallback(async (): Promise<void> => {
     if (!token || !canView) {
       return;
     }
     setLoading(true);
     try {
-      const [cfg, kit, fl] = await Promise.all([
+      const [cfg, kit, fl, groups] = await Promise.all([
         apiGet<ConfigPayload>("/api/kitchens/config", token),
         apiGet<{ kitchens: KitchenRow[] }>("/api/kitchens", token),
         apiGet<{ floors: FloorRow[] }>("/api/kitchens/floors", token),
+        apiGet<{ station_groups: StationGroupRow[] }>("/api/station-groups", token),
       ]);
       setConfig(cfg);
       setKitchens(kit.kitchens);
       setFloors(fl.floors);
+      setStationGroups(groups.station_groups ?? []);
     } catch (e) {
       showError(getApiErrorMessage(e, "Failed to load kitchens."));
     } finally {
@@ -726,7 +770,7 @@ export const KitchenManagementSection = (): JSX.Element | null => {
                   </p>
                 </div>
               ) : null}
-              <ul className="grid gap-3 lg:grid-cols-2">
+              <ul className="grid items-start gap-3 lg:grid-cols-2">
                 {kitchensSorted.map((k) =>
                   k.is_active ? (
                     <li
@@ -836,8 +880,202 @@ export const KitchenManagementSection = (): JSX.Element | null => {
               </ul>
             </div>
           )}
+
+          {mode !== "SINGULAR" ? (
+            <div className="mt-8 space-y-3 border-t border-bg-modal pt-6">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold uppercase tracking-wide text-fg-yellow">Station Groups</h3>
+                {canManage ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="gap-1"
+                    onClick={openSgAdd}
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Station Group
+                  </Button>
+                ) : null}
+              </div>
+              {stationGroups.length === 0 ? (
+                <p className="text-sm text-fg-muted">
+                  Station groups let multiple kitchens share the same menu items with round-robin or least-loaded routing.
+                </p>
+              ) : (
+                <ul className="grid gap-3 lg:grid-cols-2">
+                  {stationGroups.map((g) => (
+                    <li key={g.id}>
+                      <button
+                        type="button"
+                        disabled={!canManage}
+                        onClick={() => openSgEdit(g)}
+                        className={cn(
+                          "w-full rounded-lg border border-bg-modal bg-bg-card p-4 text-left transition-colors",
+                          canManage &&
+                            "cursor-pointer hover:border-accent/40 hover:bg-bg-card/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                          !canManage && "cursor-default opacity-90"
+                        )}
+                      >
+                        <p className="font-medium text-fg-white">{g.name}</p>
+                        <p className="mt-1 text-xs text-fg-muted">
+                          {g.routing_strategy.replace(/_/g, " ")} ·{" "}
+                          {g.members.map((m) => m.kitchen_name).join(", ")}
+                        </p>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : null}
         </>
       )}
+
+      <Dialog.Root open={sgModalOpen} onOpenChange={handleSgModalOpenChange}>
+        <Dialog.Portal>
+          <Dialog.Overlay forceMount className="app-modal-overlay fixed inset-0 z-[70] bg-bg-modal/60" />
+          <Dialog.Content
+            forceMount
+            className="app-modal-content fixed left-1/2 top-1/2 z-[80] max-h-[90vh] w-full max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-line bg-bg-modal p-6 shadow-sm focus:outline-none"
+          >
+            <Dialog.Title className="text-lg font-semibold text-fg-white">
+              {sgEditing ? "Edit Station Group" : "Add Station Group"}
+            </Dialog.Title>
+            <div className="mt-4 space-y-4">
+              <TextInput id="sg-name" label="Group name" value={sgName} onChange={(e) => setSgName(e.target.value)} />
+              <div>
+                <Label className="text-fg-muted">Routing strategy</Label>
+                <select
+                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm text-fg-white"
+                  value={sgStrategy}
+                  onChange={(e) => setSgStrategy(e.target.value as typeof sgStrategy)}
+                >
+                  <option value="ROUND_ROBIN">Round Robin</option>
+                  <option value="LEAST_LOADED">Least Loaded</option>
+                  <option value="MANUAL">Manual (starts with Round Robin)</option>
+                </select>
+              </div>
+              {mode === "FLOOR_LOCKED" ? (
+                <p className="text-xs leading-relaxed text-fg-muted">
+                  In Floor Mode, all kitchens in a group should ideally be on the same floor. Cross-floor groups are
+                  allowed, but floor routing applies first.
+                </p>
+              ) : null}
+              <div>
+                <Label className="text-fg-muted">Member kitchens (pick at least 2)</Label>
+                <div className="mt-2 max-h-40 space-y-2 overflow-y-auto rounded border border-bg-modal p-2">
+                  {activeKitchens.length === 0 ? (
+                    <p className="text-xs text-fg-muted">No active kitchens. Add kitchens before creating a group.</p>
+                  ) : (
+                    activeKitchens.map((k) => (
+                      <label key={k.id} className="flex cursor-pointer items-center gap-2 text-sm text-fg-white">
+                        <input
+                          type="checkbox"
+                          checked={sgKitchenIds.has(k.id)}
+                          onChange={() => {
+                            setSgKitchenIds((prev) => {
+                              const n = new Set(prev);
+                              if (n.has(k.id)) n.delete(k.id);
+                              else n.add(k.id);
+                              return n;
+                            });
+                          }}
+                        />
+                        {k.name}
+                        {k.floor_name ? <span className="text-fg-muted"> — {k.floor_name}</span> : null}
+                      </label>
+                    ))
+                  )}
+                </div>
+              </div>
+              {sgEditing ? (
+                <div className="border-t border-bg-modal pt-4">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="w-full text-fg-red hover:bg-fg-red/10"
+                    disabled={sgSaving || sgDeleting}
+                    onClick={() => setSgDeleteConfirm(true)}
+                  >
+                    <Trash2 className="mr-2 h-4 w-4" />
+                    Delete station group
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+            <div className="mt-6 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={sgSaving || sgDeleting}
+                onClick={() => handleSgModalOpenChange(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={sgSaving || sgDeleting || sgKitchenIds.size < 2 || !sgName.trim()}
+                onClick={async () => {
+                  if (!token) return;
+                  setSgSaving(true);
+                  const payload = {
+                    name: sgName.trim(),
+                    routing_strategy: sgStrategy,
+                    kitchen_ids: [...sgKitchenIds],
+                  };
+                  try {
+                    if (sgEditing) {
+                      await apiPut(`/api/station-groups/${sgEditing.id}`, payload, token);
+                      showSuccess("Station group updated.");
+                    } else {
+                      await apiPost("/api/station-groups", payload, token);
+                      showSuccess("Station group created.");
+                    }
+                    handleSgModalOpenChange(false);
+                    await loadAll();
+                  } catch (e) {
+                    showError(
+                      getApiErrorMessage(
+                        e,
+                        sgEditing ? "Could not update station group." : "Could not create station group."
+                      )
+                    );
+                  } finally {
+                    setSgSaving(false);
+                  }
+                }}
+              >
+                {sgSaving ? "Saving…" : "Save"}
+              </Button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      <ConfirmationModal
+        open={sgDeleteConfirm && sgEditing != null}
+        title="Delete station group?"
+        description={sgEditing ? `Permanently delete "${sgEditing.name}"? This cannot be undone.` : ""}
+        warning="If menu items are assigned to this group, reassign them in Menu before deleting."
+        destructive
+        confirmDisabled={sgDeleting}
+        onCancel={() => setSgDeleteConfirm(false)}
+        onConfirm={async () => {
+          if (!token || !sgEditing) return;
+          setSgDeleting(true);
+          try {
+            await apiDelete(`/api/station-groups/${sgEditing.id}`, token);
+            showSuccess("Station group deleted.");
+            handleSgModalOpenChange(false);
+            await loadAll();
+          } catch (e) {
+            showError(getApiErrorMessage(e, "Could not delete station group."));
+          } finally {
+            setSgDeleting(false);
+            setSgDeleteConfirm(false);
+          }
+        }}
+      />
 
       {/* Mode switch confirmation */}
       <ConfirmationModal
@@ -956,7 +1194,7 @@ export const KitchenManagementSection = (): JSX.Element | null => {
                     value: String(f.id),
                     label: f.is_default ? `${f.name} (default)` : f.name,
                   }))}
-                  helperText="Required. Every kitchen belongs to a floor (used for layout and Floor-Locked routing)."
+                  helperText="Required. Every kitchen belongs to a floor (used for layout and Floor Mode routing)."
                 />
               )}
             </div>

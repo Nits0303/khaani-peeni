@@ -26,6 +26,7 @@ import {
   emitBanquetUpdated,
   emitOrderCreated,
 } from "../lib/order-events";
+import { expirePastUpcomingBanquetBookings } from "../lib/expire-banquet-bookings";
 import { outletLocalDateString } from "../lib/outlet-time";
 import { checkPermission } from "../lib/permissions";
 import { recordSyncEventFromRequest } from "../lib/sync-event";
@@ -235,7 +236,9 @@ router.get("/bookings/upcoming", (req, res) => {
   }
   const db = getDb();
   const outlet = db.select().from(outletConfig).limit(1).get();
-  const today = outletLocalDateString(outlet?.timezone || "UTC");
+  const tz = outlet?.timezone || "UTC";
+  expirePastUpcomingBanquetBookings(db, branchId, tz);
+  const today = outletLocalDateString(tz);
   const rows = db
     .select({
       id: banquetBookings.id,

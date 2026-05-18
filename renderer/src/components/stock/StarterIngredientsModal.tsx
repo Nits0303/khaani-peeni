@@ -110,7 +110,7 @@ export const StarterIngredientsModal = ({
     <Dialog.Root open={open} onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[min(90vh,520px)] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[min(90vh,520px)] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-line bg-bg-modal p-6 shadow-xl">
           <Dialog.Title className="text-lg font-semibold text-fg-white">Starter ingredients</Dialog.Title>
           <p className="mt-2 text-sm text-fg-muted">
             Suggested stock items for your kitchen type. Existing ingredients (same name, case-insensitive) are skipped. No stock
@@ -120,7 +120,7 @@ export const StarterIngredientsModal = ({
             <div>
               <Label>Primary cuisine</Label>
               <select
-                className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm text-fg-white"
+                className="mt-1 w-full rounded-md border border-line bg-bg-page px-3 py-2 text-sm text-fg-white"
                 value={primary}
                 onChange={(e) => setPrimary(e.target.value)}
               >
@@ -134,7 +134,7 @@ export const StarterIngredientsModal = ({
             <div>
               <Label>Secondary cuisine (optional)</Label>
               <select
-                className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm text-fg-white"
+                className="mt-1 w-full rounded-md border border-line bg-bg-page px-3 py-2 text-sm text-fg-white"
                 value={secondary}
                 onChange={(e) => setSecondary(e.target.value)}
               >
@@ -149,7 +149,7 @@ export const StarterIngredientsModal = ({
             <div>
               <Label>Kitchen type</Label>
               <select
-                className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm text-fg-white"
+                className="mt-1 w-full rounded-md border border-line bg-bg-page px-3 py-2 text-sm text-fg-white"
                 value={veg}
                 onChange={(e) => setVeg(e.target.value)}
               >

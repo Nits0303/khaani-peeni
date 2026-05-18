@@ -1,10 +1,11 @@
 import { Router } from "express";
+import type { Request, Response } from "express";
 import { and, asc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { getDb, getSqlite } from "../db";
 import {
-  branchKitchenConfig,
   floors,
   items,
+  kitchenConfig,
   kitchens,
   kotBatches,
   orders,
@@ -14,6 +15,12 @@ import {
 import { sendError, sendSuccess } from "../lib/api-response";
 import { insertAuditLog } from "../lib/audit-log";
 import { toDisplayName } from "../lib/display-name";
+import {
+  LEGACY_KITCHEN_PUT_MODES,
+  legacyApiModeToRouting,
+  routingModeToLegacy,
+  type LegacyKitchenApiMode,
+} from "../lib/kitchen-routing-mode-map";
 import { emitKitchenUpdated } from "../lib/order-events";
 import { checkAnyPermission, checkPermission } from "../lib/permissions";
 import { recordSyncEventFromRequest } from "../lib/sync-event";
@@ -21,8 +28,7 @@ import { invalidatePosDataCache } from "../lib/pos-menu-cache";
 
 const router = Router();
 
-type KitchenMode = "SINGULAR" | "FLOOR_LOCKED" | "UNIVERSAL";
-const KITCHEN_MODES = new Set<KitchenMode>(["SINGULAR", "FLOOR_LOCKED", "UNIVERSAL"]);
+type KitchenMode = LegacyKitchenApiMode;
 
 const requireBranchId = (
   req: { branch?: { id?: string } | null },
@@ -43,25 +49,24 @@ const getUserId = (req: { auth?: { sub?: string } }): number | null => {
 
 const fetchBranchMode = (branchId: string): KitchenMode => {
   const row = getDb()
-    .select({ mode: branchKitchenConfig.mode })
-    .from(branchKitchenConfig)
-    .where(eq(branchKitchenConfig.branchId, branchId))
+    .select({ routingMode: kitchenConfig.routingMode })
+    .from(kitchenConfig)
+    .where(eq(kitchenConfig.branchId, branchId))
     .get();
-  const mode = (row?.mode ?? "SINGULAR") as KitchenMode;
-  return KITCHEN_MODES.has(mode) ? mode : "SINGULAR";
+  return routingModeToLegacy(row?.routingMode);
 };
 
 const ensureBranchConfigRow = (branchId: string): KitchenMode => {
   const db = getDb();
   const row = db
-    .select({ mode: branchKitchenConfig.mode })
-    .from(branchKitchenConfig)
-    .where(eq(branchKitchenConfig.branchId, branchId))
+    .select({ routingMode: kitchenConfig.routingMode })
+    .from(kitchenConfig)
+    .where(eq(kitchenConfig.branchId, branchId))
     .get();
   if (row) {
-    return (KITCHEN_MODES.has(row.mode as KitchenMode) ? row.mode : "SINGULAR") as KitchenMode;
+    return routingModeToLegacy(row.routingMode);
   }
-  db.insert(branchKitchenConfig).values({ branchId, mode: "SINGULAR" }).run();
+  db.insert(kitchenConfig).values({ branchId, routingMode: "SINGULAR" }).run();
   return "SINGULAR";
 };
 
@@ -90,7 +95,14 @@ const countUnassignedItems = (branchId: string): number => {
   const row = db
     .select({ c: sql<number>`count(*)` })
     .from(items)
-    .where(and(eq(items.branchId, branchId), eq(items.isActive, 1), sql`${items.kitchenId} IS NULL`))
+    .where(
+      and(
+        eq(items.branchId, branchId),
+        eq(items.isActive, 1),
+        sql`${items.kitchenId} IS NULL`,
+        sql`COALESCE(${items.stationGroupId}, 0) = 0`
+      )
+    )
     .get();
   return Number(row?.c ?? 0);
 };
@@ -145,16 +157,17 @@ interface SerializedKitchen {
 const serializeKitchen = (
   branchId: string,
   row: typeof kitchens.$inferSelect,
-  floorName: string | null
+  floorName: string | null,
+  branchLegacyMode: KitchenMode
 ): SerializedKitchen => ({
   id: row.id,
   name: row.name,
-  mode: (KITCHEN_MODES.has(row.mode as KitchenMode) ? row.mode : "SINGULAR") as KitchenMode,
+  mode: branchLegacyMode,
   floor_id: row.floorId,
   floor_name: floorName,
   is_active: row.isActive === 1,
   is_main: row.isMain === 1,
-  pending_singular_activation: row.pendingSingularActivation === 1,
+  pending_singular_activation: false,
   assigned_staff_count: countAssignedStaff(branchId, row.id),
   assigned_item_count: countAssignedItems(branchId, row.id),
   created_at: row.createdAt,
@@ -172,7 +185,7 @@ const loadKitchenWithFloor = (branchId: string, id: number): SerializedKitchen |
   if (!row) {
     return null;
   }
-  return serializeKitchen(branchId, row.k, row.floorName ?? null);
+  return serializeKitchen(branchId, row.k, row.floorName ?? null, fetchBranchMode(branchId));
 };
 
 const audit = (
@@ -195,94 +208,8 @@ const audit = (
   });
 };
 
-router.get("/", (req, res) => {
-  if (!checkAnyPermission(req, res, ["ACCESS_SETTINGS", "ACCESS_ORDERS", "ACCESS_MENU"])) {
-    return;
-  }
-  const branchId = requireBranchId(req, res);
-  if (!branchId) {
-    return;
-  }
-  const activeOnly =
-    req.query.active_only === "true" || req.query.active_only === "1";
-  const db = getDb();
-  const conds = activeOnly
-    ? and(eq(kitchens.branchId, branchId), eq(kitchens.isActive, 1))
-    : eq(kitchens.branchId, branchId);
-  const rows = db
-    .select({ k: kitchens, floorName: floors.name })
-    .from(kitchens)
-    .leftJoin(floors, eq(kitchens.floorId, floors.id))
-    .where(conds)
-    .orderBy(asc(kitchens.id))
-    .all();
-  sendSuccess(res, {
-    kitchens: rows.map((r) => serializeKitchen(branchId, r.k, r.floorName ?? null)),
-  });
-});
-
-router.get("/floors", (req, res) => {
-  if (!checkAnyPermission(req, res, ["ACCESS_SETTINGS", "ACCESS_ORDERS", "ACCESS_MENU"])) {
-    return;
-  }
-  const branchId = requireBranchId(req, res);
-  if (!branchId) {
-    return;
-  }
-  const db = getDb();
-  const rows = db
-    .select({ id: floors.id, name: floors.name, isDefault: floors.isDefault })
-    .from(floors)
-    .where(and(eq(floors.branchId, branchId), eq(floors.isActive, 1)))
-    .orderBy(asc(floors.sortOrder), asc(floors.id))
-    .all();
-  sendSuccess(res, {
-    floors: rows.map((r) => ({ id: r.id, name: r.name, is_default: (r.isDefault ?? 0) === 1 })),
-  });
-});
-
-router.get("/:id/check-deactivation-impact", (req, res) => {
-  if (!checkPermission(req, res, "CAN_MANAGE_KITCHENS")) {
-    return;
-  }
-  const branchId = requireBranchId(req, res);
-  if (!branchId) {
-    return;
-  }
-  const id = Number.parseInt(req.params.id, 10);
-  if (!Number.isInteger(id)) {
-    sendError(res, 400, "INVALID_ID", "Invalid kitchen id.");
-    return;
-  }
-  const db = getDb();
-  const row = db
-    .select()
-    .from(kitchens)
-    .where(and(eq(kitchens.id, id), eq(kitchens.branchId, branchId)))
-    .get();
-  if (!row) {
-    sendError(res, 404, "NOT_FOUND", "Kitchen not found.");
-    return;
-  }
-  const chained = db
-    .select({ id: kitchens.id, name: kitchens.name })
-    .from(kitchens)
-    .where(and(eq(kitchens.branchId, branchId), eq(kitchens.fallbackKitchenId, id)))
-    .all();
-  const available = db
-    .select({ id: kitchens.id, name: kitchens.name })
-    .from(kitchens)
-    .where(and(eq(kitchens.branchId, branchId), eq(kitchens.isActive, 1), ne(kitchens.id, id)))
-    .orderBy(asc(kitchens.name))
-    .all();
-  sendSuccess(res, {
-    affected_items_count: countItemsAssignedToKitchen(branchId, id),
-    chained_kitchens: chained.map((c) => ({ id: c.id, name: c.name })),
-    available_fallback_kitchens: available.map((c) => ({ id: c.id, name: c.name })),
-  });
-});
-
-router.get("/config", (req, res) => {
+/** Shared by `GET/PUT /api/kitchens/config` and `GET/PUT /api/kitchen-config`. */
+export const getBranchKitchenConfig = (req: Request, res: Response): void => {
   if (!checkAnyPermission(req, res, ["ACCESS_SETTINGS", "ACCESS_ORDERS", "ACCESS_MENU"])) {
     return;
   }
@@ -291,14 +218,22 @@ router.get("/config", (req, res) => {
     return;
   }
   ensureBranchConfigRow(branchId);
+  const db = getDb();
+  const cfgRow = db
+    .select({ routingMode: kitchenConfig.routingMode })
+    .from(kitchenConfig)
+    .where(eq(kitchenConfig.branchId, branchId))
+    .get();
+  const routingMode = (cfgRow?.routingMode ?? "SINGULAR") as "SINGULAR" | "MENU" | "FLOOR";
   const mode = fetchBranchMode(branchId);
   sendSuccess(res, {
+    routing_mode: routingMode,
     mode,
     unassigned_item_count: mode === "SINGULAR" ? 0 : countUnassignedItems(branchId),
   });
-});
+};
 
-router.put("/config", (req, res) => {
+export const putBranchKitchenConfig = (req: Request, res: Response): void => {
   if (!checkPermission(req, res, "CAN_MANAGE_KITCHENS")) {
     return;
   }
@@ -307,17 +242,33 @@ router.put("/config", (req, res) => {
     return;
   }
   const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
-  const modeIn = typeof body.mode === "string" ? body.mode.trim().toUpperCase() : "";
-  if (!KITCHEN_MODES.has(modeIn as KitchenMode)) {
-    sendError(res, 400, "INVALID_MODE", "mode must be SINGULAR, FLOOR_LOCKED, or UNIVERSAL.");
+  const routingRaw = typeof body.routing_mode === "string" ? body.routing_mode.trim().toUpperCase() : "";
+  const legacyRaw = typeof body.mode === "string" ? body.mode.trim().toUpperCase() : "";
+  const modeIn = routingRaw || legacyRaw;
+  if (!LEGACY_KITCHEN_PUT_MODES.has(modeIn)) {
+    sendError(
+      res,
+      400,
+      "INVALID_MODE",
+      "routing_mode (or legacy mode) must be SINGULAR, MENU, FLOOR, FLOOR_LOCKED, or UNIVERSAL."
+    );
     return;
   }
-  const newMode = modeIn as KitchenMode;
+  const newRouting = legacyApiModeToRouting(modeIn);
+  const newMode = routingModeToLegacy(newRouting);
   const db = getDb();
   const sqlite = getSqlite();
-  const before = ensureBranchConfigRow(branchId);
-  if (before === newMode) {
+  ensureBranchConfigRow(branchId);
+  const cfgRow = db
+    .select({ routingMode: kitchenConfig.routingMode })
+    .from(kitchenConfig)
+    .where(eq(kitchenConfig.branchId, branchId))
+    .get();
+  const beforeRouting = cfgRow?.routingMode ?? "SINGULAR";
+  const before = routingModeToLegacy(beforeRouting);
+  if (beforeRouting === newRouting) {
     sendSuccess(res, {
+      routing_mode: newRouting,
       mode: newMode,
       unassigned_item_count: newMode === "SINGULAR" ? 0 : countUnassignedItems(branchId),
     });
@@ -418,7 +369,6 @@ router.put("/config", (req, res) => {
               isActive: 1,
               deactivatedByModeSwitch: 0,
               fallbackKitchenId: null,
-              pendingSingularActivation: 0,
               updatedAt: now,
             })
             .where(eq(kitchens.id, k.id))
@@ -428,19 +378,11 @@ router.put("/config", (req, res) => {
             .where(and(eq(items.branchId, branchId), eq(items.kitchenId, k.id), eq(items.deactivatedWithKitchen, 1)))
             .run();
         }
-        db.update(kitchens)
-          .set({ isActive: 1, pendingSingularActivation: 0, updatedAt: now })
-          .where(and(eq(kitchens.branchId, branchId), eq(kitchens.pendingSingularActivation, 1)))
-          .run();
       }
 
-      db.update(branchKitchenConfig)
-        .set({ mode: newMode, updatedAt: now })
-        .where(eq(branchKitchenConfig.branchId, branchId))
-        .run();
-      db.update(kitchens)
-        .set({ mode: newMode, updatedAt: now })
-        .where(eq(kitchens.branchId, branchId))
+      db.update(kitchenConfig)
+        .set({ routingMode: newRouting, updatedAt: now })
+        .where(eq(kitchenConfig.branchId, branchId))
         .run();
     })();
   } catch (e) {
@@ -455,10 +397,102 @@ router.put("/config", (req, res) => {
   invalidatePosDataCache(branchId);
 
   sendSuccess(res, {
+    routing_mode: newRouting,
     mode: newMode,
     unassigned_item_count: newMode === "SINGULAR" ? 0 : countUnassignedItems(branchId),
   });
+};
+
+router.get("/", (req, res) => {
+  if (!checkAnyPermission(req, res, ["ACCESS_SETTINGS", "ACCESS_ORDERS", "ACCESS_MENU"])) {
+    return;
+  }
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
+  const activeOnly =
+    req.query.active_only === "true" || req.query.active_only === "1";
+  const db = getDb();
+  const conds = activeOnly
+    ? and(eq(kitchens.branchId, branchId), eq(kitchens.isActive, 1))
+    : eq(kitchens.branchId, branchId);
+  const rows = db
+    .select({ k: kitchens, floorName: floors.name })
+    .from(kitchens)
+    .leftJoin(floors, eq(kitchens.floorId, floors.id))
+    .where(conds)
+    .orderBy(asc(kitchens.id))
+    .all();
+  const legacyMode = fetchBranchMode(branchId);
+  sendSuccess(res, {
+    kitchens: rows.map((r) => serializeKitchen(branchId, r.k, r.floorName ?? null, legacyMode)),
+  });
 });
+
+router.get("/floors", (req, res) => {
+  if (!checkAnyPermission(req, res, ["ACCESS_SETTINGS", "ACCESS_ORDERS", "ACCESS_MENU"])) {
+    return;
+  }
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
+  const db = getDb();
+  const rows = db
+    .select({ id: floors.id, name: floors.name, isDefault: floors.isDefault })
+    .from(floors)
+    .where(and(eq(floors.branchId, branchId), eq(floors.isActive, 1)))
+    .orderBy(asc(floors.sortOrder), asc(floors.id))
+    .all();
+  sendSuccess(res, {
+    floors: rows.map((r) => ({ id: r.id, name: r.name, is_default: (r.isDefault ?? 0) === 1 })),
+  });
+});
+
+router.get("/:id/check-deactivation-impact", (req, res) => {
+  if (!checkPermission(req, res, "CAN_MANAGE_KITCHENS")) {
+    return;
+  }
+  const branchId = requireBranchId(req, res);
+  if (!branchId) {
+    return;
+  }
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isInteger(id)) {
+    sendError(res, 400, "INVALID_ID", "Invalid kitchen id.");
+    return;
+  }
+  const db = getDb();
+  const row = db
+    .select()
+    .from(kitchens)
+    .where(and(eq(kitchens.id, id), eq(kitchens.branchId, branchId)))
+    .get();
+  if (!row) {
+    sendError(res, 404, "NOT_FOUND", "Kitchen not found.");
+    return;
+  }
+  const chained = db
+    .select({ id: kitchens.id, name: kitchens.name })
+    .from(kitchens)
+    .where(and(eq(kitchens.branchId, branchId), eq(kitchens.fallbackKitchenId, id)))
+    .all();
+  const available = db
+    .select({ id: kitchens.id, name: kitchens.name })
+    .from(kitchens)
+    .where(and(eq(kitchens.branchId, branchId), eq(kitchens.isActive, 1), ne(kitchens.id, id)))
+    .orderBy(asc(kitchens.name))
+    .all();
+  sendSuccess(res, {
+    affected_items_count: countItemsAssignedToKitchen(branchId, id),
+    chained_kitchens: chained.map((c) => ({ id: c.id, name: c.name })),
+    available_fallback_kitchens: available.map((c) => ({ id: c.id, name: c.name })),
+  });
+});
+
+router.get("/config", getBranchKitchenConfig);
+router.put("/config", putBranchKitchenConfig);
 
 router.post("/", (req, res) => {
   if (!checkPermission(req, res, "CAN_MANAGE_KITCHENS")) {
@@ -478,7 +512,7 @@ router.post("/", (req, res) => {
     sendError(res, 400, "INVALID_NAME", "Kitchen name must be 60 characters or fewer.");
     return;
   }
-  const mode = ensureBranchConfigRow(branchId);
+  const routingLegacy = ensureBranchConfigRow(branchId);
   const db = getDb();
   const rawFloor = body.floor_id;
   const floorParsed = typeof rawFloor === "number" ? rawFloor : Number.parseInt(String(rawFloor ?? ""), 10);
@@ -507,9 +541,7 @@ router.post("/", (req, res) => {
     return;
   }
 
-  const isActive = mode === "SINGULAR" ? 0 : 1;
-  const pendingSingularActivation = mode === "SINGULAR" ? 1 : 0;
-
+  const isActive = routingLegacy === "SINGULAR" ? 0 : 1;
   let newId: number;
   try {
     const ins = db
@@ -517,11 +549,10 @@ router.post("/", (req, res) => {
       .values({
         branchId,
         name: nameRaw,
-        mode,
         floorId,
         isActive,
         isMain: 0,
-        pendingSingularActivation,
+        deactivatedByModeSwitch: 0,
       })
       .run();
     newId = Number(ins.lastInsertRowid);

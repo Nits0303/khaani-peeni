@@ -34,6 +34,9 @@ const canUserSeeType = (type: NotificationType, permissions: string[]): boolean 
   if (type === "LEAVE_REQUESTED") {
     return permissions.includes("CAN_MANAGE_LEAVE_REQUESTS");
   }
+  if (type === "LOW_STOCK_ALERT" || type === "LOW_STOCK_ALERT_BATCH") {
+    return permissions.includes("CAN_ADD_STOCK");
+  }
   return permissions.includes("CAN_CONFIGURE_SETTINGS");
 };
 
@@ -70,16 +73,16 @@ export const useNotificationsStore = create<NotificationsState>((set) => ({
     });
   },
 
+  /** Dismiss a single notification (removes it from the bell dropdown list). */
   markAsRead: (id) => {
     set((s) => ({
-      notifications: s.notifications.map((n) => (n.id === id ? { ...n, isRead: true } : n)),
+      notifications: s.notifications.filter((n) => n.id !== id),
     }));
   },
 
+  /** Dismiss all notifications (clears the bell dropdown list). */
   markAllAsRead: () => {
-    set((s) => ({
-      notifications: s.notifications.map((n) => ({ ...n, isRead: true })),
-    }));
+    set({ notifications: [] });
   },
 
   clearAll: () => {

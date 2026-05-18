@@ -10,6 +10,31 @@ import { emitToRole } from "../socket/socket-registry";
 
 const router = Router();
 
+type RoleRow = typeof roles.$inferSelect;
+
+/** Hide legacy global default rows when a branch-scoped twin exists (e.g. duplicate Manager). */
+const filterRolesForBranchDisplay = (rows: RoleRow[], branchId: string | undefined): RoleRow[] => {
+  if (!branchId) {
+    return rows;
+  }
+  return rows.filter((r) => {
+    if (r.branchId === branchId) {
+      return true;
+    }
+    if (r.branchId != null && r.branchId !== branchId) {
+      return false;
+    }
+    const key = r.roleKey ?? null;
+    if (key && rows.some((t) => t.roleKey === key && t.branchId === branchId)) {
+      return false;
+    }
+    if (r.name === "Manager" && r.isDefault === 1) {
+      return !rows.some((t) => t.roleKey === "MANAGER" && t.branchId === branchId);
+    }
+    return true;
+  });
+};
+
 export const KNOWN_PERMISSIONS = new Set([
   "ACCESS_DASHBOARD",
   "ACCESS_ORDERS",
@@ -40,6 +65,7 @@ export const KNOWN_PERMISSIONS = new Set([
   "CAN_VIEW_AUDIT_LOGS",
   "CAN_MERGE_TABLES",
   "CAN_MANAGE_KITCHENS",
+  "CAN_REDISTRIBUTE_KOT",
 ]);
 
 const normalizePermissions = (raw: unknown): string[] | null => {
@@ -119,7 +145,10 @@ router.get("/", (req, res) => {
   }
   try {
     const db = getDb();
-    const allRoles = db.select().from(roles).orderBy(roles.name).all();
+    const allRoles = filterRolesForBranchDisplay(
+      db.select().from(roles).orderBy(roles.name).all(),
+      req.branch?.id
+    );
     const list = allRoles
       .map((r) => loadRolePayload(db, r.id))
       .filter((x): x is NonNullable<typeof x> => x !== null);

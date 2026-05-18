@@ -418,9 +418,9 @@ export const ProfilePage = (): JSX.Element => {
         {/* Profile summary — the previous Basic / Account tab split has been
             collapsed into a single inline card. Account actions (Set PIN,
             Log out) live at the very bottom of the page. */}
-        <div className="rounded-xl border border-bg-modal bg-bg-card p-6">
+        <div className="rounded-xl border border-line bg-bg-card p-6">
           <div className="mb-4 flex items-center gap-4">
-            <Avatar className="h-16 w-16 border border-bg-modal">
+            <Avatar className="h-16 w-16 border border-line">
               <AvatarFallback className="bg-accent text-lg font-semibold text-fg-white">{initial}</AvatarFallback>
             </Avatar>
             <div>
@@ -479,7 +479,7 @@ export const ProfilePage = (): JSX.Element => {
 
         {/* Attendance history (read-only) — hidden for Admin accounts. */}
         {!isAdmin ? (
-        <section className="rounded-xl border border-bg-modal bg-bg-card p-6">
+        <section className="rounded-xl border border-line bg-bg-card p-6">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-lg font-semibold text-fg-white">Attendance History</h2>
             <div className="flex items-center gap-2">
@@ -574,7 +574,7 @@ export const ProfilePage = (): JSX.Element => {
           </p>
 
           {/* Read-only log table */}
-          <div className="mt-4 max-h-[260px] overflow-y-auto rounded-lg border border-bg-modal">
+          <div className="mt-4 max-h-[260px] overflow-y-auto rounded-lg border border-line">
             <table className="w-full text-sm">
               <thead className="sticky top-0 bg-bg-card text-fg-muted">
                 <tr>
@@ -597,7 +597,7 @@ export const ProfilePage = (): JSX.Element => {
                     .map((r) => {
                       const cfg = STATUS_PILL[r.status];
                       return (
-                        <tr key={r.date} className="border-t border-bg-modal">
+                        <tr key={r.date} className="border-t border-line">
                           <td className="px-3 py-2 text-fg-white">{fmtDateShort(r.date)}</td>
                           <td className="px-3 py-2">
                             <Badge className={cfg.cls}>{cfg.title}</Badge>
@@ -616,10 +616,10 @@ export const ProfilePage = (): JSX.Element => {
 
         {/* Leave Requests — hidden for Admin accounts. */}
         {!isAdmin ? (
-        <section className="rounded-xl border border-bg-modal bg-bg-card p-6">
+        <section className="rounded-xl border border-line bg-bg-card p-6">
           <h2 className="mb-3 text-lg font-semibold text-fg-white">Leave Requests</h2>
           <form
-            className="grid gap-3 rounded-lg border border-bg-modal p-4 md:grid-cols-4"
+            className="grid gap-3 rounded-lg border border-line p-4 md:grid-cols-4"
             onSubmit={(e) => void submitLeave(e)}
           >
             <DatePicker
@@ -631,7 +631,7 @@ export const ProfilePage = (): JSX.Element => {
             <select
               value={leaveType}
               onChange={(e) => setLeaveType(e.target.value as LeaveType)}
-              className="rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-fg-white"
+              className="rounded-md border border-line bg-bg-card px-3 py-2 text-fg-white"
               required
             >
               <option value="FULL_DAY">Full Day</option>
@@ -641,7 +641,7 @@ export const ProfilePage = (): JSX.Element => {
               value={leaveReason}
               onChange={(e) => setLeaveReason(e.target.value)}
               placeholder="Reason (optional)"
-              className="min-h-[42px] rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-fg-white md:col-span-2"
+              className="min-h-[42px] rounded-md border border-line bg-bg-card px-3 py-2 text-fg-white md:col-span-2"
             />
             <Button type="submit" className="md:col-span-4" disabled={leaveSubmitting || !leaveDate}>
               {leaveSubmitting ? "Submitting..." : "Submit Leave Request"}
@@ -652,7 +652,7 @@ export const ProfilePage = (): JSX.Element => {
           ) : (
             <div className="mt-4 space-y-2">
               {leaveRows.map((r) => (
-                <div key={r.id} className="rounded border border-bg-modal p-3">
+                <div key={r.id} className="rounded border border-line p-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-fg-white">{fmtDateShort(r.date)}</span>
                     <Badge className="border border-fg-blue/40 bg-fg-blue/15 text-fg-blue">
@@ -707,7 +707,7 @@ export const ProfilePage = (): JSX.Element => {
         <section
           id="profile-warnings"
           ref={warningsSectionRef}
-          className="rounded-xl border border-bg-modal bg-bg-card p-6"
+          className="rounded-xl border border-line bg-bg-card p-6"
         >
           <h2 className="mb-3 text-lg font-semibold text-fg-white">Warnings</h2>
           {warnings.length === 0 ? (
@@ -715,7 +715,7 @@ export const ProfilePage = (): JSX.Element => {
           ) : (
             <div className="space-y-2">
               {warnings.map((w) => (
-                <div key={w.id} className="rounded border border-bg-modal p-3">
+                <div key={w.id} className="rounded border border-line p-3">
                   <div className="mb-1 flex items-center gap-2">
                     <Badge
                       className={
@@ -744,7 +744,7 @@ export const ProfilePage = (): JSX.Element => {
             reviewer approve or reject staff leave requests inline without
             leaving the Profile page. */}
         {canManageLeave ? (
-          <section className="rounded-xl border border-bg-modal bg-bg-card p-6">
+          <section className="rounded-xl border border-line bg-bg-card p-6">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-lg font-semibold text-fg-white">Pending Leave Requests</h2>
               <Button
@@ -767,7 +767,7 @@ export const ProfilePage = (): JSX.Element => {
                   return (
                     <div
                       key={r.id}
-                      className="flex flex-wrap items-center gap-3 rounded-lg border border-bg-modal bg-bg-card px-3 py-2"
+                      className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-bg-card px-3 py-2"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
@@ -809,7 +809,7 @@ export const ProfilePage = (): JSX.Element => {
 
         {/* Account actions — always rendered at the bottom of the page now
             that the Basic / Account tabs have been removed. */}
-        <section className="rounded-xl border border-bg-modal bg-bg-card p-6">
+        <section className="rounded-xl border border-line bg-bg-card p-6">
           <h2 className="mb-3 text-lg font-semibold text-fg-white">Account</h2>
           <div className="flex flex-wrap gap-3">
             <Button type="button" variant="secondary" className="gap-2" onClick={() => setPinModalOpen(true)}>
@@ -830,7 +830,7 @@ export const ProfilePage = (): JSX.Element => {
       <Dialog.Root open={salaryOpen} onOpenChange={setSalaryOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[90] bg-black/50" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[100] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-card p-5">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[100] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-card p-5">
             <Dialog.Title className="text-lg font-semibold text-fg-white">Verify identity to view salary</Dialog.Title>
             <Tabs value={verifyTab} onValueChange={(v) => setVerifyTab(v as "password" | "pin")} className="mt-3">
               <TabsList>

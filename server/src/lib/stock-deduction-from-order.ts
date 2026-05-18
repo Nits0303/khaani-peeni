@@ -13,6 +13,7 @@ import {
 } from "../db/schema";
 import { recordSyncEvent } from "./sync-event";
 import { emitToAll, emitToBranch } from "../socket/socket-registry";
+import { emitLowStockAlert } from "./stock-alert-batcher";
 import { normalizeIngredientNameKey } from "./ingredient-name";
 import { ingredientSnapshots } from "./stock-ledger-snapshot";
 import { batchReferenceSizeForUnit } from "./stock-batch-reference";
@@ -98,11 +99,7 @@ const deductIngredient = (
       low_stock_threshold: ing.lowStockThreshold,
       unit: ing.unit,
     };
-    if (branchId) {
-      emitToBranch(branchId, "LOW_STOCK_ALERT", lowPayload);
-    } else {
-      emitToAll("LOW_STOCK_ALERT", lowPayload);
-    }
+    emitLowStockAlert(branchId, lowPayload);
     recordSyncEvent({
       eventType: "LOW_STOCK_ALERT",
       payload: lowPayload,

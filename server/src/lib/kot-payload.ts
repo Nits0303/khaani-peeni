@@ -16,8 +16,10 @@ type Db = AppDatabase;
 
 export const buildKotItemsPayload = (
   db: Db,
+  batchId: number,
   orderItemIds: number[]
 ): {
+  kot_batch_item_id: number;
   order_item_id: number;
   item_name_snapshot: string;
   variant_name_snapshot: string;
@@ -25,10 +27,16 @@ export const buildKotItemsPayload = (
   notes: string | null;
   is_cancelled_line: boolean;
   is_loyalty_reward: boolean;
+  cooked_at: string | null;
   modifiers: { modifier_name_snapshot: string; quantity: number }[];
 }[] => {
   const out: ReturnType<typeof buildKotItemsPayload> = [];
   for (const oiid of orderItemIds) {
+    const link = db
+      .select()
+      .from(kotBatchItems)
+      .where(and(eq(kotBatchItems.kotBatchId, batchId), eq(kotBatchItems.orderItemId, oiid)))
+      .get();
     const it = db.select().from(orderItems).where(eq(orderItems.id, oiid)).get();
     if (!it) {
       continue;
@@ -40,6 +48,7 @@ export const buildKotItemsPayload = (
       .orderBy(asc(orderItemModifiers.id))
       .all();
     out.push({
+      kot_batch_item_id: link?.id ?? 0,
       order_item_id: it.id,
       item_name_snapshot: it.itemNameSnapshot,
       variant_name_snapshot: it.variantNameSnapshot,
@@ -47,6 +56,7 @@ export const buildKotItemsPayload = (
       notes: it.notes,
       is_cancelled_line: Boolean(it.isCancelled),
       is_loyalty_reward: it.isLoyaltyReward === 1,
+      cooked_at: link?.cookedAt ?? null,
       modifiers: mods.map((m) => ({ modifier_name_snapshot: m.modifierNameSnapshot, quantity: m.quantity })),
     });
   }
@@ -107,7 +117,7 @@ export const buildKotSocketPayload = (
     .orderBy(asc(kotBatches.sentAt), asc(kotBatches.id))
     .all();
   const kot_number = batchesForOrder.findIndex((b) => b.id === batchId) + 1;
-  const items = buildKotItemsPayload(db, itemIds);
+  const items = buildKotItemsPayload(db, batchId, itemIds);
   // Sprint 28 — route metadata for the kitchen-display filter and KOT print header.
   let kitchenName: string | null = null;
   if (batch.kitchenId != null) {
@@ -141,13 +151,16 @@ export const buildKotSocketPayload = (
       is_cancellation: isCancellation,
       kitchen_id: batch.kitchenId ?? null,
       kitchen_name: kitchenName,
+      branch_id: orderRow.branchId,
       items: items.map((it) => ({
+        kot_batch_item_id: it.kot_batch_item_id,
         order_item_id: it.order_item_id,
         item_name: it.is_loyalty_reward ? `${it.item_name_snapshot} (Loyalty)` : it.item_name_snapshot,
         variant_name: it.variant_name_snapshot,
         quantity: it.quantity,
         kitchen_note: it.notes,
         is_cancelled_line: it.is_cancelled_line,
+        cooked_at: it.cooked_at,
         modifiers: it.modifiers.map((m) => ({ name: m.modifier_name_snapshot, quantity: m.quantity })),
       })),
     },

@@ -106,6 +106,50 @@ export const emitKotSent = (payload: { branch_id?: string | null } & Record<stri
   emitToAll("KOT_SENT", payload);
 };
 
+/** Sprint 29 — item dragged between kitchen cards in Kitchen Display. */
+export const emitKotRedistributed = (payload: {
+  branch_id?: string | null;
+  kot_batch_item_id: number;
+  from_kitchen_id: number | null;
+  to_kitchen_id: number;
+  order_id: number;
+  item_name: string;
+}): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "KOT_REDISTRIBUTED", payload);
+    return;
+  }
+  emitToAll("KOT_REDISTRIBUTED", payload);
+};
+
+/** Sprint 29 — single line marked cooked on Kitchen Display. */
+export const emitKotItemCooked = (payload: {
+  branch_id?: string | null;
+  kot_batch_item_id: number;
+  kitchen_id: number | null;
+  order_id: number;
+  unmarked?: boolean;
+}): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "KOT_ITEM_COOKED", payload);
+    return;
+  }
+  emitToAll("KOT_ITEM_COOKED", payload);
+};
+
+/** Sprint 29 — every kot_batch_item for an order has cooked_at set. */
+export const emitAllItemsCooked = (payload: {
+  branch_id?: string | null;
+  order_id: number;
+  table_id: number | null;
+}): void => {
+  if (payload.branch_id) {
+    emitToBranch(payload.branch_id, "ALL_ITEMS_COOKED", payload);
+    return;
+  }
+  emitToAll("ALL_ITEMS_COOKED", payload);
+};
+
 /** Whole-order cancellation (Sprint 11) — kitchen removes/dims KOTs for this order. */
 export const emitOrderCancelled = (payload: {
   order_id: number;
@@ -129,6 +173,7 @@ export const emitFoodReadyAtPass = (payload: {
   table_name: string | null;
   customer_name: string | null;
   token_number: number | null;
+  order_item_id?: number;
   branch_id?: string | null;
 }): void => {
   if (payload.branch_id) {

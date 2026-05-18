@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { Request, Router } from "express";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
-import { getDb, getSqlite } from "../db";
+import { getDb, runSqliteExclusiveTransaction } from "../db";
 import {
   banquetBookings,
-  branchKitchenConfig,
   customers,
   items,
+  kitchenConfig,
   kitchens,
   kotBatchItems,
   kotBatches,
@@ -20,13 +20,22 @@ import {
   promoRules,
   receipts,
   restaurantTables,
+  stationGroupMembers,
+  stationGroups,
   users,
   variants,
 } from "../db/schema";
 import { insertAuditLog } from "../lib/audit-log";
 import { sendError, sendSuccess } from "../lib/api-response";
-import { resolveKotTargetKitchenId } from "../lib/kitchen-routing";
+import { resolveKotTargetKitchenId, type KitchenRow } from "../lib/kitchen-routing";
+import { routingModeToLegacy } from "../lib/kitchen-routing-mode-map";
 import { buildKotSocketPayload } from "../lib/kot-payload";
+import {
+  pickLeastLoadedKitchen,
+  resolveStationGroupKitchen,
+  type StationGroupDeferLeastLoaded,
+} from "../lib/station-group-routing";
+import { orderHasPersistedLines } from "../lib/order-has-persisted-lines";
 import { emitItemAdded, emitKotSent, emitOrderStatusChanged } from "../lib/order-events";
 import { checkPermission } from "../lib/permissions";
 import { recordSyncEventFromRequest } from "../lib/sync-event";
@@ -36,6 +45,18 @@ const getUserId = (req: Request): number | null => {
   const raw = req.auth?.sub ? Number.parseInt(req.auth.sub, 10) : NaN;
   return Number.isFinite(raw) ? raw : null;
 };
+
+/** Thrown inside KOT exclusive transactions; mapped to HTTP errors after rollback. */
+class KotRoutingError extends Error {
+  constructor(
+    readonly code: string,
+    readonly message: string,
+    readonly status = 400
+  ) {
+    super(message);
+    this.name = "KotRoutingError";
+  }
+}
 
 const branchIdsEqual = (a: unknown, b: unknown): boolean => {
   if (a == null || b == null) return false;
@@ -147,7 +168,9 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
         : null;
 
     const timeline: { type: string; at: string; title: string; detail: string | null }[] = [];
-    timeline.push({ type: "created", at: orderRow.createdAt, title: "Order created", detail: null });
+    if (orderHasPersistedLines(db, id)) {
+      timeline.push({ type: "created", at: orderRow.createdAt, title: "Order created", detail: null });
+    }
     for (const b of batches) {
       const links = db
         .select({ orderItemId: kotBatchItems.orderItemId })
@@ -630,20 +653,15 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
       }
     }
 
-    // Sprint 28 — resolve branch routing mode. Older orders missing the config row
-    // fall back to SINGULAR so the legacy single-kitchen behaviour is preserved
-    // exactly.
+    // Sprint 29 — branch routing from `kitchen_config` (mapped to legacy KOT modes).
     const branchId = orderRow.branchId;
     const cfg = db
-      .select({ mode: branchKitchenConfig.mode })
-      .from(branchKitchenConfig)
-      .where(eq(branchKitchenConfig.branchId, branchId))
+      .select({ routingMode: kitchenConfig.routingMode })
+      .from(kitchenConfig)
+      .where(eq(kitchenConfig.branchId, branchId))
       .get();
     type Mode = "SINGULAR" | "FLOOR_LOCKED" | "UNIVERSAL";
-    const mode: Mode = ((): Mode => {
-      const m = (cfg?.mode ?? "SINGULAR") as Mode;
-      return m === "SINGULAR" || m === "FLOOR_LOCKED" || m === "UNIVERSAL" ? m : "SINGULAR";
-    })();
+    const mode: Mode = routingModeToLegacy(cfg?.routingMode) as Mode;
 
     const branchKitchens = db
       .select()
@@ -655,39 +673,57 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
     const mainKitchenRow = allKitchens.find((k) => k.isMain === 1) ?? allKitchens[0] ?? null;
     const mainKitchenId = mainKitchenRow?.id ?? null;
 
-    // For each order_item we send: resolve the item.kitchen_id via its variant link.
+    // For each order_item we send: resolve kitchen (direct assignment or station group).
     type ItemRouting = {
       orderItemId: number;
       itemName: string;
       kitchenId: number | null;
+      stationGroupId: number | null;
+      stationGroupName: string | null;
     };
     const itemRoutings: ItemRouting[] = [];
     const blockedItems: string[] = [];
+    const roundRobinUpdates = new Map<number, number>();
     for (const r of rows) {
       const variant = db.select({ itemId: variants.itemId }).from(variants).where(eq(variants.id, r.variantId)).get();
       const menuItem = variant
-        ? db.select({ id: items.id, kitchenId: items.kitchenId }).from(items).where(eq(items.id, variant.itemId)).get()
+        ? db
+            .select({
+              id: items.id,
+              kitchenId: items.kitchenId,
+              stationGroupId: items.stationGroupId,
+            })
+            .from(items)
+            .where(eq(items.id, variant.itemId))
+            .get()
         : null;
       const kitchenIdForItem = menuItem?.kitchenId ?? null;
+      const sgId = menuItem?.stationGroupId ?? null;
+      let sgName: string | null = null;
+      if (sgId != null) {
+        const sgRow = db.select({ name: stationGroups.name }).from(stationGroups).where(eq(stationGroups.id, sgId)).get();
+        sgName = sgRow?.name ?? null;
+      }
       itemRoutings.push({
         orderItemId: r.id,
         itemName: r.itemNameSnapshot,
         kitchenId: kitchenIdForItem,
+        stationGroupId: sgId,
+        stationGroupName: sgName,
       });
-      if (mode !== "SINGULAR" && kitchenIdForItem == null) {
+      if (mode !== "SINGULAR" && kitchenIdForItem == null && sgId == null) {
         blockedItems.push(r.itemNameSnapshot);
       }
     }
 
-    // Step 2 — Validate no unassigned items in routed modes.
+    // Step 2 — Block unassigned items in routed modes.
     if (mode !== "SINGULAR" && blockedItems.length > 0) {
       sendError(
         res,
         400,
         "KITCHEN_UNASSIGNED",
-        "KOT cannot be sent. The following items have no kitchen assigned.",
-        // Include the offender list so the client can list them in the toast.
-        { unassigned_items: [...new Set(blockedItems)] }
+        "KOT cannot be sent. The following items have no kitchen assigned or their kitchen is inactive with no fallback.",
+        { blocked_items: [...new Set(blockedItems)] }
       );
       return;
     }
@@ -698,20 +734,54 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
       kitchenId: number | null;
       resolvedKitchenId: number | null;
       usedFallbackChain: boolean;
+      deferLeastLoaded?: StationGroupDeferLeastLoaded;
     };
     const resolvedRoutings: ResolvedRouting[] = [];
     for (const r of itemRoutings) {
-      const res = resolveKotTargetKitchenId(kitchenById, r.kitchenId, mode, mainKitchenId);
-      if (res.errorCode === "INACTIVE_NO_FALLBACK") {
+      let rawKitchenId = r.kitchenId;
+      if (mode !== "SINGULAR" && r.stationGroupId != null) {
+        const sgResult = resolveStationGroupKitchen(
+          db,
+          branchId,
+          r.stationGroupId,
+          r.stationGroupName ?? "Station Group",
+          { deferLeastLoaded: true }
+        );
+        if (!sgResult.ok) {
+          blockedItems.push(r.itemName);
+          continue;
+        }
+        if ("deferLeastLoaded" in sgResult) {
+          resolvedRoutings.push({
+            orderItemId: r.orderItemId,
+            itemName: r.itemName,
+            kitchenId: rawKitchenId,
+            resolvedKitchenId: null,
+            usedFallbackChain: false,
+            deferLeastLoaded: sgResult.deferLeastLoaded,
+          });
+          continue;
+        }
+        rawKitchenId = sgResult.kitchenId;
+        if (sgResult.roundRobinUpdate) {
+          roundRobinUpdates.set(sgResult.roundRobinUpdate.groupId, sgResult.roundRobinUpdate.kitchenId);
+        }
+      }
+      const kotTarget = resolveKotTargetKitchenId(kitchenById, rawKitchenId, mode, mainKitchenId);
+      if (kotTarget.errorCode === "INACTIVE_NO_FALLBACK") {
         sendError(
           res,
           400,
           "KITCHEN_INACTIVE_NO_FALLBACK",
-          `Item '${r.itemName}' is assigned to an inactive kitchen with no fallback. This item cannot be ordered currently.`
+          `Item '${r.itemName}' is assigned to an inactive kitchen with no fallback.`
         );
         return;
       }
-      if (res.resolvedId == null) {
+      if (kotTarget.resolvedId == null) {
+        if (mode !== "SINGULAR") {
+          blockedItems.push(r.itemName);
+          continue;
+        }
         sendError(
           res,
           400,
@@ -723,73 +793,125 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
       resolvedRoutings.push({
         orderItemId: r.orderItemId,
         itemName: r.itemName,
-        kitchenId: r.kitchenId,
-        resolvedKitchenId: res.resolvedId,
-        usedFallbackChain: res.usedFallbackChain,
+        kitchenId: rawKitchenId,
+        resolvedKitchenId: kotTarget.resolvedId,
+        usedFallbackChain: kotTarget.usedFallbackChain,
       });
     }
 
-    // Step 3 — Floor validation (FLOOR_LOCKED only). Skip when routing used an inactive→fallback chain.
+    if (mode !== "SINGULAR" && blockedItems.length > 0) {
+      sendError(
+        res,
+        400,
+        "KITCHEN_UNASSIGNED",
+        "KOT cannot be sent. The following items have no kitchen assigned or their kitchen is inactive with no fallback.",
+        { blocked_items: [...new Set(blockedItems)] }
+      );
+      return;
+    }
+
+    const tableFloorId =
+      mode === "FLOOR_LOCKED" && orderRow.tableId != null
+        ? (db
+            .select({ floorId: restaurantTables.floorId })
+            .from(restaurantTables)
+            .where(eq(restaurantTables.id, orderRow.tableId))
+            .get()?.floorId ?? null)
+        : null;
+
+    const assertFloorLockedKitchen = (r: ResolvedRouting): void => {
+      if (mode !== "FLOOR_LOCKED" || r.usedFallbackChain || r.resolvedKitchenId == null) {
+        return;
+      }
+      const k = kitchenById.get(r.resolvedKitchenId) ?? null;
+      if (!k) {
+        throw new KotRoutingError(
+          "KITCHEN_UNAVAILABLE",
+          `Item '${r.itemName}' is assigned to a kitchen that is no longer active. Reassign it before sending KOTs.`
+        );
+      }
+      if (k.floorId == null) {
+        throw new KotRoutingError(
+          "KITCHEN_FLOOR_MISSING",
+          `Kitchen '${k.name}' has no floor assigned. Please assign a floor to this kitchen in Business Configuration before sending KOTs.`
+        );
+      }
+      if (k.floorId !== tableFloorId) {
+        throw new KotRoutingError(
+          "KITCHEN_FLOOR_MISMATCH",
+          `Item '${r.itemName}' is assigned to '${k.name}' on a different floor. In Floor-Locked mode, items must be assigned to a kitchen on the same floor as the table.`
+        );
+      }
+    };
+
+    // Step 3 — Floor validation for routings already resolved (round-robin / direct kitchen).
     if (mode === "FLOOR_LOCKED" && orderRow.tableId != null) {
-      const tableRow = db
-        .select({ floorId: restaurantTables.floorId })
-        .from(restaurantTables)
-        .where(eq(restaurantTables.id, orderRow.tableId))
-        .get();
-      const tableFloorId = tableRow?.floorId ?? null;
       for (const r of resolvedRoutings) {
-        if (r.usedFallbackChain) {
+        if (r.deferLeastLoaded) {
           continue;
         }
-        const k = r.resolvedKitchenId != null ? kitchenById.get(r.resolvedKitchenId) ?? null : null;
-        if (!k) {
-          sendError(
-            res,
-            400,
-            "KITCHEN_UNAVAILABLE",
-            `Item '${r.itemName}' is assigned to a kitchen that is no longer active. Reassign it before sending KOTs.`
-          );
-          return;
-        }
-        if (k.floorId == null) {
-          sendError(
-            res,
-            400,
-            "KITCHEN_FLOOR_MISSING",
-            `Kitchen '${k.name}' has no floor assigned. Please assign a floor to this kitchen in Business Configuration before sending KOTs.`
-          );
-          return;
-        }
-        if (k.floorId !== tableFloorId) {
-          sendError(
-            res,
-            400,
-            "KITCHEN_FLOOR_MISMATCH",
-            `Item '${r.itemName}' is assigned to '${k.name}' on a different floor. In Floor-Locked mode, items must be assigned to a kitchen on the same floor as the table.`
-          );
-          return;
+        try {
+          assertFloorLockedKitchen(r);
+        } catch (e) {
+          if (e instanceof KotRoutingError) {
+            sendError(res, e.status, e.code, e.message);
+            return;
+          }
+          throw e;
         }
       }
     }
 
-    // Step 4 — Group items by resolved kitchen id.
-    const groups = new Map<number | null, number[]>();
-    for (const r of resolvedRoutings) {
-      const key = r.resolvedKitchenId;
-      const list = groups.get(key) ?? [];
-      list.push(r.orderItemId);
-      groups.set(key, list);
-    }
-
     const kotEventId = randomUUID();
     const now = new Date().toISOString();
-    const sqlite = getSqlite();
 
     type CreatedBatch = { id: number; kitchenId: number | null; itemIds: number[] };
     const created: CreatedBatch[] = [];
 
     try {
-      sqlite.transaction(() => {
+      runSqliteExclusiveTransaction(() => {
+        for (const r of resolvedRoutings) {
+          if (!r.deferLeastLoaded) {
+            continue;
+          }
+          const picked = pickLeastLoadedKitchen(db, branchId, r.deferLeastLoaded.memberIds);
+          if (picked == null) {
+            throw new KotRoutingError(
+              "KITCHEN_UNAVAILABLE",
+              `Station Group '${r.deferLeastLoaded.groupName}' has no active kitchens.`
+            );
+          }
+          const kotTarget = resolveKotTargetKitchenId(kitchenById, picked, mode, mainKitchenId);
+          if (kotTarget.errorCode === "INACTIVE_NO_FALLBACK") {
+            throw new KotRoutingError(
+              "KITCHEN_INACTIVE_NO_FALLBACK",
+              `Item '${r.itemName}' is assigned to an inactive kitchen with no fallback.`
+            );
+          }
+          if (kotTarget.resolvedId == null) {
+            throw new KotRoutingError(
+              "KITCHEN_UNAVAILABLE",
+              `Item '${r.itemName}' is assigned to a kitchen that is no longer active. Reassign it before sending KOTs.`
+            );
+          }
+          r.kitchenId = picked;
+          r.resolvedKitchenId = kotTarget.resolvedId;
+          r.usedFallbackChain = kotTarget.usedFallbackChain;
+          delete r.deferLeastLoaded;
+          assertFloorLockedKitchen(r);
+        }
+
+        const groups = new Map<number | null, number[]>();
+        for (const r of resolvedRoutings) {
+          if (r.resolvedKitchenId == null) {
+            throw new KotRoutingError("KITCHEN_UNAVAILABLE", `Item '${r.itemName}' could not be routed to a kitchen.`);
+          }
+          const key = r.resolvedKitchenId;
+          const list = groups.get(key) ?? [];
+          list.push(r.orderItemId);
+          groups.set(key, list);
+        }
+
         for (const [kitchenId, itemIds] of groups) {
           const batchIns = db
             .insert(kotBatches)
@@ -815,8 +937,18 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
           }
           created.push({ id: batchIns.id, kitchenId: kitchenId ?? null, itemIds });
         }
-      })();
+        for (const [groupId, lastKid] of roundRobinUpdates) {
+          db.update(stationGroups)
+            .set({ roundRobinLastKitchenId: lastKid, updatedAt: now })
+            .where(eq(stationGroups.id, groupId))
+            .run();
+        }
+      });
     } catch (e) {
+      if (e instanceof KotRoutingError) {
+        sendError(res, e.status, e.code, e.message);
+        return;
+      }
       console.error("[kot] failed to create routed batches:", e);
       sendError(res, 500, "KOT_FAILED", "Could not create KOT batch.");
       return;
@@ -838,7 +970,7 @@ export const registerOrdersSprint10Routes = (router: Router): void => {
     for (const cb of created) {
       const payload = buildKotSocketPayload(db, cb.id, kotEventId, false);
       if (payload) {
-        emitKotSent(payload);
+        emitKotSent({ branch_id: branchId, ...payload });
       }
       db.update(kotBatches)
         .set({ deliveryStatus: kitchenOk ? "DELIVERED" : "QUEUED" })

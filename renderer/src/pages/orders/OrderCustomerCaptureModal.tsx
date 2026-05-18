@@ -172,7 +172,7 @@ export function OrderCustomerCaptureModal({
     <Dialog.Root open={open} onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[90vh] w-full max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[90vh] w-full max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-line bg-bg-modal p-6 shadow-xl">
           <Dialog.Title className="text-lg font-semibold text-fg-white">{title}</Dialog.Title>
           {subtitle ? <p className="mt-2 text-sm text-fg-muted">{subtitle}</p> : null}
           <div className="mt-4 space-y-3">
@@ -221,7 +221,7 @@ export function OrderCustomerCaptureModal({
                     Search customer by name
                   </Button>
                 ) : (
-                  <div className="space-y-3 rounded-md border border-bg-modal/80 bg-bg-page/40 p-3">
+                  <div className="space-y-3 rounded-md border border-line/80 bg-bg-page/40 p-3">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-xs text-fg-muted">Search existing customers by name or phone</p>
                       <Button
@@ -253,7 +253,7 @@ export function OrderCustomerCaptureModal({
                   </div>
                 )}
                 {(customFieldDefs ?? []).length > 0 ? (
-                  <div className="space-y-2 rounded border border-bg-modal/70 p-3">
+                  <div className="space-y-2 rounded border border-line/70 p-3">
                     <p className="text-xs uppercase tracking-wide text-fg-muted">Additional fields</p>
                     {(customFieldDefs ?? []).map((f) => (
                       <div key={f.id}>

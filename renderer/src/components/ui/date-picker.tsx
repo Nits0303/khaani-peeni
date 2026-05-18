@@ -37,7 +37,7 @@ export const formatDisplayDate = (date: Date | null | undefined): string => {
 };
 
 const TRIGGER_BASE =
-  "flex h-10 w-full items-center gap-2 rounded-md border border-bg-modal bg-bg-modal px-3 py-2 text-left text-sm text-fg-white transition-colors hover:border-accent focus-visible:outline-none focus-visible:border-accent disabled:cursor-not-allowed disabled:opacity-50";
+  "flex h-10 w-full items-center gap-2 rounded-md border border-line bg-bg-modal px-3 py-2 text-left text-sm text-fg-white transition-colors hover:border-accent focus-visible:outline-none focus-visible:border-accent disabled:cursor-not-allowed disabled:opacity-50";
 
 /* ------------------------------------------------------------------ *
  * DatePicker (single)                                                  *
@@ -365,7 +365,7 @@ export const DateRangePicker = ({
  * ------------------------------------------------------------------ */
 
 const TIME_INPUT_CLASS =
-  "h-10 rounded-md border border-bg-modal bg-bg-modal px-3 py-2 text-sm text-fg-white transition-colors hover:border-accent focus-visible:outline-none focus-visible:border-accent disabled:cursor-not-allowed disabled:opacity-50";
+  "h-10 rounded-md border border-line bg-bg-modal px-3 py-2 text-sm text-fg-white transition-colors hover:border-accent focus-visible:outline-none focus-visible:border-accent disabled:cursor-not-allowed disabled:opacity-50";
 
 /** Split a `YYYY-MM-DDTHH:MM` (or with seconds) string into parts. */
 const splitDateTimeLocal = (iso: string | null | undefined): { date: string; time: string } => {

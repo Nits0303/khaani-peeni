@@ -23,7 +23,7 @@ const SheetContent = React.forwardRef<
     <SheetOverlay />
     <DialogPrimitive.Content
       ref={ref}
-      className={cn("fixed right-0 top-0 z-50 h-full w-96 border-l border-bg-modal bg-bg-card p-6 shadow-lg", className)}
+      className={cn("fixed right-0 top-0 z-50 h-full w-96 border-l border-line bg-bg-card p-6 shadow-lg", className)}
       {...props}
     />
   </SheetPortal>

@@ -91,7 +91,7 @@ export const SetPinModal = ({ open, onClose }: SetPinModalProps): JSX.Element | 
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" role="dialog" aria-modal="true">
-      <div className="relative w-full max-w-md rounded-xl border border-bg-modal bg-bg-card p-6 shadow-xl">
+      <div className="relative w-full max-w-md rounded-xl border border-line bg-bg-card p-6 shadow-xl">
         <button
           type="button"
           className="absolute right-3 top-3 rounded p-1 text-fg-muted hover:bg-bg-modal hover:text-fg-white"

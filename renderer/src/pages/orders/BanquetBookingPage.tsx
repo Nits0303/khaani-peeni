@@ -233,7 +233,7 @@ export const BanquetBookingPage = (): JSX.Element => {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <div className="flex items-center justify-between gap-3 border-b border-bg-modal/60 bg-bg-page/80 px-4 py-3 backdrop-blur supports-[backdrop-filter]:bg-bg-page/60 sticky top-0 z-10">
+      <div className="flex items-center justify-between gap-3 border-b border-line/60 bg-bg-page/80 px-4 py-3 backdrop-blur supports-[backdrop-filter]:bg-bg-page/60 sticky top-0 z-10">
         <Button type="button" variant="secondary" onClick={() => navigate("/orders")}>
           <ArrowLeft className="mr-2 h-4 w-4" />
           Back
@@ -242,7 +242,7 @@ export const BanquetBookingPage = (): JSX.Element => {
         <div className="text-sm text-fg-muted">{banquet?.name ?? "—"}</div>
       </div>
 
-      <div className="mx-auto my-4 w-full max-w-4xl rounded-lg border border-bg-modal bg-bg-modal p-6">
+      <div className="mx-auto my-4 w-full max-w-4xl rounded-lg border border-line bg-bg-modal p-6">
         <h2 className="text-lg font-semibold text-accent">Booking Details</h2>
 
         <div className="mt-4">

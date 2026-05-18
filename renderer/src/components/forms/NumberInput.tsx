@@ -35,7 +35,7 @@ export const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
           "text-fg-white placeholder:text-fg-muted",
           leadingAddon || trailingAddon
             ? "h-10 min-w-0 flex-1 rounded-none border-0 bg-transparent px-3 py-2 shadow-none focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0"
-            : "w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 focus-visible:ring-2 focus-visible:ring-accent",
+            : "w-full rounded-md border border-line bg-bg-card px-3 py-2 focus-visible:ring-2 focus-visible:ring-accent",
           className
         )}
         {...props}
@@ -51,12 +51,12 @@ export const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
           <div
             className={cn(
               "flex min-h-10 overflow-hidden rounded-md border bg-bg-card transition-shadow",
-              error ? "border-fg-red" : "border-bg-modal focus-within:ring-2 focus-within:ring-accent focus-within:ring-offset-0 focus-within:ring-offset-bg-page"
+              error ? "border-fg-red" : "border-line focus-within:ring-2 focus-within:ring-accent focus-within:ring-offset-0 focus-within:ring-offset-bg-page"
             )}
           >
             {leadingAddon ? (
               <span
-                className="flex shrink-0 items-center border-r border-bg-modal bg-bg-modal/40 px-3 text-lg font-medium tabular-nums text-fg-white"
+                className="flex shrink-0 items-center border-r border-line bg-bg-modal/40 px-3 text-lg font-medium tabular-nums text-fg-white"
                 aria-hidden
               >
                 {leadingAddon}
@@ -65,7 +65,7 @@ export const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
             {inputCore}
             {trailingAddon ? (
               <span
-                className="flex shrink-0 items-center border-l border-bg-modal bg-bg-modal/40 px-3 text-lg font-medium text-fg-muted"
+                className="flex shrink-0 items-center border-l border-line bg-bg-modal/40 px-3 text-lg font-medium text-fg-muted"
                 aria-hidden
               >
                 {trailingAddon}

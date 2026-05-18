@@ -28,18 +28,24 @@ export const resolveKotTargetKitchenId = (
     return { resolvedId: null, usedFallbackChain: false, errorCode: "MISSING" };
   }
 
-  let current = kitchenById.get(itemKitchenId) ?? null;
-  if (!current) {
+  let current: KitchenRow | undefined = kitchenById.get(itemKitchenId);
+  if (current == null) {
     return { resolvedId: null, usedFallbackChain: false, errorCode: "MISSING" };
   }
 
   const startId = current.id;
   let hops = 0;
-  while (current.isActive !== 1 && current.fallbackKitchenId != null && hops < MAX_FALLBACK_HOPS) {
+  for (;;) {
+    if (current.isActive === 1) {
+      break;
+    }
+    const fallbackId = current.fallbackKitchenId;
+    if (fallbackId == null || hops >= MAX_FALLBACK_HOPS) {
+      break;
+    }
     hops += 1;
-    const nextId = current.fallbackKitchenId;
-    const next = kitchenById.get(nextId) ?? null;
-    if (!next || next.id === current.id) {
+    const next: KitchenRow | undefined = kitchenById.get(fallbackId);
+    if (next == null || next.id === current.id) {
       break;
     }
     current = next;

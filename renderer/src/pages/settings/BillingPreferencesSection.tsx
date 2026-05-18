@@ -394,7 +394,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
         </div>
       ) : (
         <div className="mx-auto max-w-3xl space-y-10">
-          <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
+          <section className="rounded-xl border border-line bg-bg-card p-5">
             <h2 className="text-lg font-medium text-fg-white">GST and Tax</h2>
             <div className="mt-4 space-y-4">
               <TextInput
@@ -446,7 +446,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
                   <label
                     className={cn(
                       "flex flex-1 cursor-pointer rounded-lg border p-3",
-                      taxMode === "EXCLUSIVE" ? "border-accent bg-bg-modal/40" : "border-bg-modal"
+                      taxMode === "EXCLUSIVE" ? "border-accent bg-bg-modal/40" : "border-line"
                     )}
                   >
                     <input
@@ -465,7 +465,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
                   <label
                     className={cn(
                       "flex flex-1 cursor-pointer rounded-lg border p-3",
-                      taxMode === "INCLUSIVE" ? "border-accent bg-bg-modal/40" : "border-bg-modal"
+                      taxMode === "INCLUSIVE" ? "border-accent bg-bg-modal/40" : "border-line"
                     )}
                   >
                     <input
@@ -490,7 +490,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
                   <label
                     className={cn(
                       "flex flex-1 cursor-pointer rounded-lg border p-3",
-                      taxCalcMode === "ON_DISCOUNTED" ? "border-accent bg-bg-modal/40" : "border-bg-modal"
+                      taxCalcMode === "ON_DISCOUNTED" ? "border-accent bg-bg-modal/40" : "border-line"
                     )}
                   >
                     <input
@@ -509,7 +509,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
                   <label
                     className={cn(
                       "flex flex-1 cursor-pointer rounded-lg border p-3",
-                      taxCalcMode === "ON_ORIGINAL" ? "border-accent bg-bg-modal/40" : "border-bg-modal"
+                      taxCalcMode === "ON_ORIGINAL" ? "border-accent bg-bg-modal/40" : "border-line"
                     )}
                   >
                     <input
@@ -528,7 +528,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
                 </div>
               </div>
 
-              <div className="rounded-lg border border-bg-modal bg-bg-page/50 p-4 text-sm text-fg-muted">
+              <div className="rounded-lg border border-line bg-bg-page/50 p-4 text-sm text-fg-muted">
                 <p className="font-medium text-fg-white">Example (subtotal {currencySymbol}500, discount {currencySymbol}50, GST {gstRateOk ? `${gstRateNum}%` : "—"})</p>
                 {taxExample.discounted && taxExample.original ? (
                   <ul className="mt-2 space-y-2">
@@ -562,7 +562,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
             </div>
           </section>
 
-          <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
+          <section className="rounded-xl border border-line bg-bg-card p-5">
             <h2 className="text-lg font-medium text-fg-white">Payment Modes</h2>
             <p className="mt-1 text-sm text-fg-muted">Drag to reorder. Order is used on the billing screen.</p>
             <ul className="mt-4 space-y-2">
@@ -573,7 +573,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
                   onDragStart={() => setDragId(row.id)}
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={() => onPmDrop(row.id)}
-                  className="flex flex-wrap items-center gap-3 rounded-lg border border-bg-modal bg-bg-page/40 px-3 py-2"
+                  className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-bg-page/40 px-3 py-2"
                 >
                   <button
                     type="button"
@@ -604,13 +604,13 @@ export const BillingPreferencesSection = (): JSX.Element => {
             </Button>
           </section>
 
-          <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
+          <section className="rounded-xl border border-line bg-bg-card p-5">
             <h2 className="text-lg font-medium text-fg-white">Additional Charges</h2>
             <ul className="mt-4 space-y-2">
               {charges.map((row) => (
                 <li
                   key={row.id}
-                  className="flex flex-wrap items-center gap-3 rounded-lg border border-bg-modal bg-bg-page/40 px-3 py-2"
+                  className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-bg-page/40 px-3 py-2"
                 >
                   <div className="min-w-0 flex-1">
                     <p className="font-medium text-fg-white">{row.name}</p>
@@ -644,7 +644,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
 
           <DiscountsCouponsPreferences />
 
-          <section className="rounded-xl border border-bg-modal bg-bg-card p-5">
+          <section className="rounded-xl border border-line bg-bg-card p-5">
             <h2 className="text-lg font-medium text-fg-white">Invoice Settings</h2>
             <p className="mt-2 font-mono text-sm text-fg-muted">INV-YYYY-MM-DD-XXXXX</p>
             <p className="mt-1 text-sm text-fg-muted">
@@ -673,7 +673,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl focus:outline-none">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-modal p-6 shadow-xl focus:outline-none">
             <Dialog.Title className="text-lg font-semibold text-fg-white">
               {pmModal?.mode === "edit" ? "Edit Payment Mode" : "Add Payment Mode"}
             </Dialog.Title>
@@ -702,7 +702,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl focus:outline-none">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-modal p-6 shadow-xl focus:outline-none">
             <Dialog.Title className="text-lg font-semibold text-fg-white">
               {chModal?.mode === "edit" ? "Edit Additional Charge" : "Add Additional Charge"}
             </Dialog.Title>
@@ -711,7 +711,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
               <div className="space-y-1.5">
                 <Label className="text-fg-white">Charge Type</Label>
                 <select
-                  className="w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-fg-white"
+                  className="w-full rounded-md border border-line bg-bg-card px-3 py-2 text-fg-white"
                   value={chType}
                   onChange={(e) => setChType(e.target.value === "FLAT" ? "FLAT" : "PERCENTAGE")}
                 >
@@ -738,7 +738,7 @@ export const BillingPreferencesSection = (): JSX.Element => {
               <div className="space-y-1.5">
                 <Label className="text-fg-white">Applies To</Label>
                 <select
-                  className="w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-fg-white"
+                  className="w-full rounded-md border border-line bg-bg-card px-3 py-2 text-fg-white"
                   value={chApply}
                   onChange={(e) => setChApply(e.target.value)}
                 >

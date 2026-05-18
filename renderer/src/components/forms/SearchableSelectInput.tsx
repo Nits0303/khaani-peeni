@@ -73,7 +73,7 @@ export const SearchableSelectInput = ({
           }
         }}
         className={cn(
-          "flex h-10 w-full items-center justify-between rounded-md border border-bg-modal bg-bg-card px-3 text-left text-sm focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50",
+          "flex h-10 w-full items-center justify-between rounded-md border border-line bg-bg-card px-3 text-left text-sm focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50",
           selectedLabel ? "text-fg-white" : "text-fg-muted"
         )}
       >
@@ -81,13 +81,13 @@ export const SearchableSelectInput = ({
         <ChevronDown className="h-4 w-4 shrink-0 text-fg-muted" />
       </button>
       {open ? (
-        <div className="absolute left-0 right-0 top-full z-[90] mt-1 rounded-md border border-bg-modal bg-bg-card p-2 shadow-lg">
+        <div className="absolute left-0 right-0 top-full z-[90] mt-1 rounded-md border border-line bg-bg-card p-2 shadow-lg">
           <Input
             id={id}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={placeholder}
-            className="mb-2 border-bg-modal bg-bg-page text-sm text-fg-white"
+            className="mb-2 border-line bg-bg-page text-sm text-fg-white"
             autoFocus
           />
           <ul role="listbox" className="max-h-48 overflow-y-auto text-sm">

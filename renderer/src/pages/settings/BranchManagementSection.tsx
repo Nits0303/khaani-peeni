@@ -172,7 +172,7 @@ export const BranchManagementSection = (): JSX.Element => {
 
   if (!canUse) {
     return (
-      <div className="rounded-xl border border-bg-modal bg-bg-card p-6">
+      <div className="rounded-xl border border-line bg-bg-card p-6">
         <p className="flex items-center gap-2 text-sm text-fg-muted">
           <Lock className="h-4 w-4" />
           This section is only accessible to the system administrator.
@@ -183,7 +183,7 @@ export const BranchManagementSection = (): JSX.Element => {
 
   return (
     <div className="space-y-5">
-      <div className="rounded-xl border border-bg-modal bg-bg-card p-5">
+      <div className="rounded-xl border border-line bg-bg-card p-5">
         <h2 className="text-base font-semibold text-fg-white">Current Branch Context</h2>
         <p className="mt-2 text-sm text-fg-muted">
           {branchId
@@ -191,7 +191,7 @@ export const BranchManagementSection = (): JSX.Element => {
             : "You are currently in Global Branch Management mode."}
         </p>
       </div>
-      <div className="rounded-xl border border-bg-modal bg-bg-card p-5">
+      <div className="rounded-xl border border-line bg-bg-card p-5">
         <h2 className="text-lg font-semibold text-fg-white">Branch Management</h2>
         <p className="mt-1 text-sm text-fg-muted">Create and manage branch contexts.</p>
         <div className="mt-4 grid gap-3 md:grid-cols-3">
@@ -200,7 +200,7 @@ export const BranchManagementSection = (): JSX.Element => {
           <Button disabled={!name.trim() || !code.trim() || busy} onClick={() => void create()}>Create New Branch</Button>
         </div>
       </div>
-      <div className="rounded-xl border border-bg-modal bg-bg-card p-5">
+      <div className="rounded-xl border border-line bg-bg-card p-5">
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-fg-muted">
@@ -213,7 +213,7 @@ export const BranchManagementSection = (): JSX.Element => {
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.id} className="border-t border-bg-modal/80">
+              <tr key={row.id} className="border-t border-line/80">
                 <td className="py-3">
                   <div className="font-medium text-fg-white">{row.name}</div>
                   <div className="text-xs text-fg-muted">{row.address || "No address"}</div>
@@ -270,7 +270,7 @@ export const BranchManagementSection = (): JSX.Element => {
       <Dialog.Root open={editOpen} onOpenChange={setEditOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-card p-6 shadow-xl">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-card p-6 shadow-xl">
             <Dialog.Title className="text-lg font-semibold text-fg-white">Edit Branch</Dialog.Title>
             <div className="mt-4 space-y-3">
               <Input placeholder="Branch Name" value={editName} onChange={(e) => setEditName(e.target.value)} />

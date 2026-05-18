@@ -215,7 +215,7 @@ export const RestaurantDetailsModal = ({ open, onClose, token }: RestaurantDetai
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 px-4" role="dialog" aria-modal="true">
-      <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-bg-modal bg-bg-card p-6 shadow-xl">
+      <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-line bg-bg-card p-6 shadow-xl">
         <button
           type="button"
           className="absolute right-3 top-3 rounded p-1 text-fg-muted hover:bg-bg-modal hover:text-fg-white"
@@ -262,7 +262,7 @@ export const RestaurantDetailsModal = ({ open, onClose, token }: RestaurantDetai
           <div className="space-y-2">
             <Label>Restaurant logo</Label>
             <div className="flex flex-wrap items-center gap-3">
-              <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-bg-modal bg-bg-page">
+              <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-bg-page">
                 {displayLogoUrl ? (
                   <img src={displayLogoUrl} alt="" className="h-full w-full object-cover" />
                 ) : (

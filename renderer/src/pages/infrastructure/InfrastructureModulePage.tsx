@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Trash2 } from "lucide-react";
-import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@renderer/lib/api";
+import { Power, PowerOff, Trash2, X } from "lucide-react";
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@renderer/lib/api";
 import type { InfrastructureLayoutResponse, LayoutBanquet, LayoutFloor, LayoutTable } from "@renderer/lib/infrastructure-layout-types";
 import { FloorPlanStage, type FloorPlanStageHandle } from "@renderer/components/floor-plan/FloorPlanStage";
 import { ensureRealtimeConnected, subscribeRealtimeEvent } from "@renderer/lib/realtime";
@@ -14,6 +14,7 @@ import { ConfirmationModal } from "@renderer/components/modals/ConfirmationModal
 import { InfoModal } from "@renderer/components/modals/InfoModal";
 import type { TableListRow } from "@renderer/pages/settings/TableManagementSection";
 import { cn } from "@renderer/lib/utils";
+import { setInfrastructurePaletteDragImage } from "@renderer/lib/infrastructure-drag-preview";
 
 const findTableInLayout = (data: InfrastructureLayoutResponse | null, tableId: number): LayoutTable | null => {
   if (!data) {
@@ -28,6 +29,35 @@ const findTableInLayout = (data: InfrastructureLayoutResponse | null, tableId: n
     }
   }
   return null;
+};
+
+const INFRA_PLACE_MIME = "application/x-khaani-infra-place";
+
+const countFloorContents = (floor: LayoutFloor): { sections: number; tables: number; banquets: number } => {
+  let tables = 0;
+  let banquets = 0;
+  for (const s of floor.sections) {
+    tables += s.tables.length;
+    banquets += s.banquets.length;
+  }
+  return { sections: floor.sections.length, tables, banquets };
+};
+
+/** Only active tables/banquets belong on the canvas (matches Orders view). */
+const floorForCanvas = (floor: LayoutFloor | null): LayoutFloor | null => {
+  if (!floor) {
+    return null;
+  }
+  return {
+    ...floor,
+    sections: floor.sections
+      .map((s) => ({
+        ...s,
+        tables: s.tables.filter((t) => t.is_active),
+        banquets: s.banquets.filter((b) => b.is_active !== false),
+      }))
+      .filter((s) => s.tables.length > 0 || s.banquets.length > 0 || s.is_active !== false),
+  };
 };
 
 const findBanquetInLayout = (data: InfrastructureLayoutResponse | null, banquetId: number): LayoutBanquet | null => {
@@ -59,6 +89,11 @@ export const InfrastructureModulePage = (): JSX.Element => {
   const [floorNameModalOpen, setFloorNameModalOpen] = useState(false);
   const [floorNameDraft, setFloorNameDraft] = useState("");
   const [floorCreateSubmitting, setFloorCreateSubmitting] = useState(false);
+  const [floorDeleteTarget, setFloorDeleteTarget] = useState<LayoutFloor | null>(null);
+  const [floorDeleting, setFloorDeleting] = useState(false);
+  const [floorDisableTarget, setFloorDisableTarget] = useState<LayoutFloor | null>(null);
+  const [floorActiveToggling, setFloorActiveToggling] = useState(false);
+  const [canvasDropActive, setCanvasDropActive] = useState(false);
 
   const [editingTableId, setEditingTableId] = useState<number | null>(null);
   const [tableFormName, setTableFormName] = useState("");
@@ -82,6 +117,7 @@ export const InfrastructureModulePage = (): JSX.Element => {
 
   const withDraftPositions = useCallback(
     (serverData: InfrastructureLayoutResponse, draft: InfrastructureLayoutResponse | null): InfrastructureLayoutResponse => {
+      // Only merge unsaved drag positions while already in edit mode — not when first entering it.
       if (!editMode || !draft) {
         return serverData;
       }
@@ -140,7 +176,7 @@ export const InfrastructureModulePage = (): JSX.Element => {
         showError(e instanceof ApiError ? e.message : "Could not load layout.");
       }
     },
-    [token, showError, withDraftPositions]
+    [token, showError, withDraftPositions, editMode]
   );
 
   useEffect(() => {
@@ -178,6 +214,32 @@ export const InfrastructureModulePage = (): JSX.Element => {
     }
     return layout.floors.find((f) => f.id === activeFloorId) ?? null;
   }, [layout, activeFloorId]);
+
+  const canvasFloor = useMemo(() => floorForCanvas(activeFloor), [activeFloor]);
+
+  const setFloorActive = useCallback(
+    async (floor: LayoutFloor, enable: boolean): Promise<void> => {
+      if (!token) {
+        return;
+      }
+      setFloorActiveToggling(true);
+      try {
+        await apiPatch<{ id: number; is_active: boolean }>(
+          `/api/infrastructure/floors/${floor.id}/active`,
+          { is_active: enable ? 1 : 0 },
+          token
+        );
+        showSuccess(enable ? `Floor "${floor.name}" enabled.` : `Floor "${floor.name}" disabled.`);
+        setFloorDisableTarget(null);
+        await fetchLayout({ preferFloorId: floor.id });
+      } catch (e) {
+        showError(e instanceof ApiError ? e.message : "Could not update floor status.");
+      } finally {
+        setFloorActiveToggling(false);
+      }
+    },
+    [token, showSuccess, showError, fetchLayout]
+  );
 
   const tryToggleEdit = (): void => {
     if (!canEditLayout) {
@@ -217,6 +279,75 @@ export const InfrastructureModulePage = (): JSX.Element => {
     setFloorNameModalOpen(true);
   };
 
+  const handlePaletteDragStart =
+    (kind: "table" | "banquet") =>
+    (e: DragEvent<HTMLButtonElement>): void => {
+      e.dataTransfer.setData(INFRA_PLACE_MIME, kind);
+      e.dataTransfer.setData("text/plain", kind);
+      e.dataTransfer.effectAllowed = "copy";
+      const zoom = floorPlanStageRef.current?.getViewport().zoom ?? 1;
+      setInfrastructurePaletteDragImage(e, kind, zoom);
+      setCreateMode(kind);
+    };
+
+  const handlePaletteDragEnd = (): void => {
+    setCanvasDropActive(false);
+  };
+
+  const handleCanvasDragOver = (e: DragEvent<HTMLDivElement>): void => {
+    if (!editMode) {
+      return;
+    }
+    const types = Array.from(e.dataTransfer.types);
+    if (!types.includes(INFRA_PLACE_MIME) && !types.includes("text/plain")) {
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    setCanvasDropActive(true);
+  };
+
+  const handleCanvasDrop = (e: DragEvent<HTMLDivElement>): void => {
+    e.preventDefault();
+    setCanvasDropActive(false);
+    if (!editMode) {
+      return;
+    }
+    const kind = e.dataTransfer.getData(INFRA_PLACE_MIME);
+    if (kind !== "table" && kind !== "banquet") {
+      return;
+    }
+    const world = floorPlanStageRef.current?.clientToWorld(e.clientX, e.clientY);
+    if (!world) {
+      showError("Could not place on canvas. Try again.");
+      return;
+    }
+    if (kind === "table") {
+      void createTableAt(world);
+    } else {
+      void createBanquetAt(world);
+    }
+    setCreateMode("none");
+  };
+
+  const deleteFloor = async (): Promise<void> => {
+    if (!token || !floorDeleteTarget) {
+      return;
+    }
+    setFloorDeleting(true);
+    try {
+      await apiDelete(`/api/infrastructure/floors/${floorDeleteTarget.id}`, token);
+      showSuccess(`Floor "${floorDeleteTarget.name}" deleted.`);
+      const removedId = floorDeleteTarget.id;
+      setFloorDeleteTarget(null);
+      await fetchLayout(removedId === activeFloorId ? { preferFloorId: null } : { preferFloorId: activeFloorId });
+    } catch (e) {
+      showError(e instanceof ApiError ? e.message : "Could not delete floor.");
+    } finally {
+      setFloorDeleting(false);
+    }
+  };
+
   const submitCreateFloor = async (): Promise<void> => {
     if (!token || !editMode) {
       return;
@@ -241,6 +372,10 @@ export const InfrastructureModulePage = (): JSX.Element => {
   };
 
   const createSection = async (rect: { x: number; y: number; width: number; height: number }): Promise<void> => {
+    if (activeFloor && !activeFloor.is_active) {
+      showError("Enable this floor before adding sections.");
+      return;
+    }
     if (!token || !activeFloorId || !sectionNameDraft.trim()) {
       showError("Section name is required.");
       return;
@@ -270,6 +405,10 @@ export const InfrastructureModulePage = (): JSX.Element => {
   };
 
   const createTableAt = async (point: { x: number; y: number }): Promise<void> => {
+    if (activeFloor && !activeFloor.is_active) {
+      showError("Enable this floor before adding tables.");
+      return;
+    }
     if (!token || !activeFloorId) {
       showError("No active floor selected.");
       return;
@@ -293,6 +432,10 @@ export const InfrastructureModulePage = (): JSX.Element => {
   const createBanquetAt = async (point: { x: number; y: number }): Promise<void> => {
     if (!token || !activeFloorId) {
       showError("No active floor selected.");
+      return;
+    }
+    if (activeFloor && !activeFloor.is_active) {
+      showError("Enable this floor before adding banquets.");
       return;
     }
     const floor = layout?.floors.find((f) => f.id === activeFloorId) ?? null;
@@ -447,7 +590,7 @@ export const InfrastructureModulePage = (): JSX.Element => {
 
   const openTableEdit = (id: number): void => {
     const t = findTableInLayout(layout, id);
-    if (!t) {
+    if (!t || !t.is_active) {
       return;
     }
     setEditingTableId(id);
@@ -458,7 +601,7 @@ export const InfrastructureModulePage = (): JSX.Element => {
 
   const openBanquetEdit = (id: number): void => {
     const b = findBanquetInLayout(layout, id);
-    if (!b) {
+    if (!b || b.is_active === false) {
       return;
     }
     setEditingBanquetId(id);
@@ -537,7 +680,7 @@ export const InfrastructureModulePage = (): JSX.Element => {
       return;
     }
     const b = findBanquetInLayout(layout, editingBanquetId);
-    if (!b) {
+    if (!b || b.is_active === false) {
       showError("Banquet not found.");
       return;
     }
@@ -758,8 +901,28 @@ export const InfrastructureModulePage = (): JSX.Element => {
       ) : null}
 
       {editMode ? (
-        <div className="shrink-0 bg-[#F0D080] px-3 py-2 text-sm font-medium text-bg-page">
+        <div className="shrink-0 bg-accent px-3 py-2 text-sm font-medium text-bg-page">
           Edit Mode Active — Layout changes are not saved until you click Save Layout.
+        </div>
+      ) : null}
+
+      {editMode && activeFloor && !activeFloor.is_active ? (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-bg-modal bg-bg-modal/40 px-3 py-2 text-sm text-fg-muted">
+          <span>
+            <span className="font-medium text-fg-white">{activeFloor.name}</span> is disabled. Its tables, banquets,
+            and kitchens are hidden from Orders and will not receive KOTs.
+          </span>
+          {!activeFloor.is_default ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={floorActiveToggling}
+              onClick={() => void setFloorActive(activeFloor, true)}
+            >
+              Enable floor
+            </Button>
+          ) : null}
         </div>
       ) : null}
 
@@ -772,40 +935,111 @@ export const InfrastructureModulePage = (): JSX.Element => {
             type="button"
             size="sm"
             variant={createMode === "table" ? "default" : "secondary"}
+            draggable
+            className="cursor-grab active:cursor-grabbing"
             onClick={() => setCreateMode((m) => (m === "table" ? "none" : "table"))}
+            onDragStart={handlePaletteDragStart("table")}
+            onDragEnd={handlePaletteDragEnd}
           >
             Add Table
           </Button>
-          <Button type="button" size="sm" variant={createMode === "banquet" ? "default" : "secondary"} onClick={() => setCreateMode((m) => (m === "banquet" ? "none" : "banquet"))}>
+          <Button
+            type="button"
+            size="sm"
+            variant={createMode === "banquet" ? "default" : "secondary"}
+            draggable
+            className="cursor-grab active:cursor-grabbing"
+            onClick={() => setCreateMode((m) => (m === "banquet" ? "none" : "banquet"))}
+            onDragStart={handlePaletteDragStart("banquet")}
+            onDragEnd={handlePaletteDragEnd}
+          >
             Add Banquet
           </Button>
-          {createMode !== "none" ? <span className="text-xs text-fg-muted">Click canvas to place, or drag to draw a section.</span> : null}
+          {createMode !== "none" ? (
+            <span className="text-xs text-fg-muted">
+              {createMode === "section"
+                ? "Click canvas to place, or drag to draw a section."
+                : "Drag onto the canvas to place, or click the canvas once."}
+            </span>
+          ) : null}
         </div>
       ) : null}
 
       <div className="flex h-11 shrink-0 items-end gap-1 overflow-x-auto border-b border-bg-modal px-1">
         {(layout?.floors ?? []).map((f) => (
-          <button
+          <div
             key={f.id}
-            type="button"
             className={cn(
-              "flex shrink-0 items-baseline gap-1 rounded-t-md px-4 py-2 text-sm font-medium transition-colors",
-              f.id === activeFloorId ? "bg-fg-red text-fg-white" : "text-fg-muted hover:bg-bg-modal/50"
+              "flex shrink-0 items-center rounded-t-md transition-colors",
+              f.id === activeFloorId ? "bg-accent text-bg-page" : "text-fg-muted hover:bg-bg-modal/50",
+              !f.is_active && "opacity-60"
             )}
-            onClick={() => setActiveFloorId(f.id)}
           >
-            <span>{f.name}</span>
-            {f.is_default ? (
-              <span
-                className={cn(
-                  "text-[10px] font-normal uppercase tracking-wide",
-                  f.id === activeFloorId ? "text-fg-white/80" : "text-fg-muted"
-                )}
-              >
-                Default
-              </span>
+            <button
+              type="button"
+              className="flex items-baseline gap-1 px-4 py-2 text-sm font-medium"
+              onClick={() => setActiveFloorId(f.id)}
+            >
+              <span>{f.name}</span>
+              {!f.is_active ? (
+                <span
+                  className={cn(
+                    "rounded px-1 py-0.5 text-[10px] font-semibold uppercase",
+                    f.id === activeFloorId ? "bg-black/15 text-bg-page" : "bg-bg-modal text-fg-muted"
+                  )}
+                >
+                  Off
+                </span>
+              ) : null}
+              {f.is_default ? (
+                <span
+                  className={cn(
+                    "text-[10px] font-normal uppercase tracking-wide",
+                    f.id === activeFloorId ? "text-bg-page/80" : "text-fg-muted"
+                  )}
+                >
+                  Default
+                </span>
+              ) : null}
+            </button>
+            {editMode && canEditLayout && !f.is_default ? (
+              <>
+                <button
+                  type="button"
+                  className={cn(
+                    "rounded p-1 transition-colors",
+                    f.id === activeFloorId ? "hover:bg-black/10" : "hover:bg-bg-modal"
+                  )}
+                  aria-label={f.is_active ? `Disable ${f.name}` : `Enable ${f.name}`}
+                  disabled={floorActiveToggling}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (f.is_active) {
+                      setFloorDisableTarget(f);
+                    } else {
+                      void setFloorActive(f, true);
+                    }
+                  }}
+                >
+                  {f.is_active ? <Power className="h-3.5 w-3.5" /> : <PowerOff className="h-3.5 w-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  className={cn(
+                    "mr-1 rounded p-1 transition-colors",
+                    f.id === activeFloorId ? "hover:bg-black/10" : "hover:bg-bg-modal"
+                  )}
+                  aria-label={`Delete ${f.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFloorDeleteTarget(f);
+                  }}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </>
             ) : null}
-          </button>
+          </div>
         ))}
         {canEditLayout && editMode ? (
           <Button type="button" variant="ghost" size="sm" className="mb-0.5 shrink-0" onClick={() => openCreateFloorModal()}>
@@ -814,10 +1048,18 @@ export const InfrastructureModulePage = (): JSX.Element => {
         ) : null}
       </div>
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1 flex-col",
+          canvasDropActive && "ring-2 ring-inset ring-accent"
+        )}
+        onDragOver={handleCanvasDragOver}
+        onDragLeave={() => setCanvasDropActive(false)}
+        onDrop={handleCanvasDrop}
+      >
         <FloorPlanStage
           ref={floorPlanStageRef}
-          floor={activeFloor}
+          floor={canvasFloor}
           editMode={editMode}
           createMode={createMode}
           onCanvasClick={(p) => {
@@ -1081,6 +1323,58 @@ export const InfrastructureModulePage = (): JSX.Element => {
           setBanquetDeleting(false);
         }}
         onConfirm={() => void onConfirmDeleteBanquet()}
+      />
+
+      <ConfirmationModal
+        open={floorDisableTarget != null}
+        title="Disable floor?"
+        description={
+          floorDisableTarget
+            ? `Disable "${floorDisableTarget.name}"? All tables and banquets on this floor will be hidden from Orders, and kitchens on this floor will be deactivated until you enable the floor again.`
+            : ""
+        }
+        destructive
+        confirmDisabled={floorActiveToggling}
+        onCancel={() => {
+          if (!floorActiveToggling) setFloorDisableTarget(null);
+        }}
+        onConfirm={() => {
+          if (floorDisableTarget) void setFloorActive(floorDisableTarget, false);
+        }}
+      />
+
+      <ConfirmationModal
+        open={floorDeleteTarget != null}
+        title="Delete floor?"
+        description={
+          floorDeleteTarget
+            ? (() => {
+                const counts = countFloorContents(floorDeleteTarget);
+                const parts: string[] = [];
+                if (counts.sections > 0) parts.push(`${counts.sections} section(s)`);
+                if (counts.tables > 0) parts.push(`${counts.tables} table(s)`);
+                if (counts.banquets > 0) parts.push(`${counts.banquets} banquet(s)`);
+                const onFloor =
+                  parts.length > 0
+                    ? ` This floor still has ${parts.join(", ")}. Remove them first.`
+                    : "";
+                return `Permanently delete "${floorDeleteTarget.name}"?${onFloor} The default floor cannot be deleted.`;
+              })()
+            : ""
+        }
+        destructive
+        confirmDisabled={
+          floorDeleting ||
+          (floorDeleteTarget != null &&
+            (() => {
+              const c = countFloorContents(floorDeleteTarget);
+              return c.sections > 0 || c.tables > 0 || c.banquets > 0;
+            })())
+        }
+        onCancel={() => {
+          if (!floorDeleting) setFloorDeleteTarget(null);
+        }}
+        onConfirm={() => void deleteFloor()}
       />
 
       <InfoModal

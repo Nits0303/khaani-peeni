@@ -983,7 +983,7 @@ export const StockModulePage = (): JSX.Element => {
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       {/* Page title removed — it's already shown in the global TopBar (`Stock`). Only the tab switcher is kept. */}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <div className="flex gap-2 border-b border-bg-modal pb-1">
+        <div className="flex gap-2 border-b border-line pb-1">
           {accessStock ? (
             <button
               type="button"
@@ -1087,7 +1087,7 @@ export const StockModulePage = (): JSX.Element => {
             {loadingList ? (
               <p className="p-4 text-fg-muted">Loading…</p>
             ) : groupedLiveSections.length === 0 ? (
-              <div className="rounded-xl border border-bg-modal bg-bg-card p-8 text-center text-sm text-fg-muted">
+              <div className="rounded-xl border border-line bg-bg-card p-8 text-center text-sm text-fg-muted">
                 {ingredients.length === 0 ? (
                   <div className="space-y-3">
                     <p>No ingredients yet. Use Starter ingredients or Add Ingredient.</p>
@@ -1116,7 +1116,7 @@ export const StockModulePage = (): JSX.Element => {
                 <section
                   key={sKey}
                   className={cn(
-                    "overflow-hidden rounded-xl border border-bg-modal bg-bg-card transition-shadow",
+                    "overflow-hidden rounded-xl border border-line bg-bg-card transition-shadow",
                     canAddStock && isDropTarget && "ring-2 ring-accent shadow-lg"
                   )}
                   onDragOver={
@@ -1155,7 +1155,7 @@ export const StockModulePage = (): JSX.Element => {
                       : undefined
                   }
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bg-modal bg-bg-page/40 px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-bg-page/40 px-4 py-3">
                     <h2 className="text-base font-semibold text-fg-yellow">{section.label}</h2>
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
@@ -1196,7 +1196,7 @@ export const StockModulePage = (): JSX.Element => {
                   {!collapsed ? (
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[820px] text-left text-sm">
-                      <thead className="border-b border-bg-modal text-xs uppercase text-fg-muted">
+                      <thead className="border-b border-line text-xs uppercase text-fg-muted">
                         <tr>
                           {canAddStock ? (
                             <th className="w-10 px-1 py-2" aria-label="Drag to move to another category" />
@@ -1243,7 +1243,7 @@ export const StockModulePage = (): JSX.Element => {
                                   : undefined
                               }
                               className={cn(
-                                "border-b border-bg-modal/40",
+                                "border-b border-line/40",
                                 canAddStock && "cursor-grab active:cursor-grabbing",
                                 draggingIngredientId === row.id && "opacity-50"
                               )}
@@ -1359,7 +1359,7 @@ export const StockModulePage = (): JSX.Element => {
         <div className="flex min-h-0 flex-1 flex-col gap-8">
           <section className="shrink-0">
             <h2 className="mb-3 text-lg font-semibold text-fg-yellow">Log Wastage</h2>
-            <div className="max-w-xl space-y-3 rounded-xl border border-bg-modal bg-bg-card p-4">
+            <div className="max-w-xl space-y-3 rounded-xl border border-line bg-bg-card p-4">
               {!wIngredient ? (
                 <div>
                   <Label>Ingredient</Label>
@@ -1370,7 +1370,7 @@ export const StockModulePage = (): JSX.Element => {
                     className="mt-1 bg-bg-page"
                   />
                   {wastageDropdown.length > 0 ? (
-                    <ul className="mt-2 max-h-48 overflow-auto rounded border border-bg-modal bg-bg-page">
+                    <ul className="mt-2 max-h-48 overflow-auto rounded border border-line bg-bg-page">
                       {wastageDropdown.map((i) => {
                         const d = formatStockDisplay(i.unit, i.current_stock);
                         return (
@@ -1427,7 +1427,7 @@ export const StockModulePage = (): JSX.Element => {
               <div>
                 <Label>Reason</Label>
                 <select
-                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm text-fg-white"
+                  className="mt-1 w-full rounded-md border border-line bg-bg-page px-3 py-2 text-sm text-fg-white"
                   value={wReason}
                   onChange={(e) => {
                     setWReason(e.target.value);
@@ -1478,7 +1478,7 @@ export const StockModulePage = (): JSX.Element => {
               <h2 className="mb-3 shrink-0 text-lg font-semibold text-fg-yellow">Stock History</h2>
               <div className="mb-3 flex shrink-0 flex-wrap gap-3">
                 <select
-                  className="rounded-md border border-bg-modal bg-bg-card px-2 py-1.5 text-sm"
+                  className="rounded-md border border-line bg-bg-card px-2 py-1.5 text-sm"
                   value={ledgerIngredientId}
                   onChange={(e) => {
                     setLedgerIngredientId(e.target.value);
@@ -1565,13 +1565,13 @@ export const StockModulePage = (): JSX.Element => {
                   </div>
                 ) : null}
               </div>
-              <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-bg-modal bg-bg-card">
+              <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-bg-card">
                 <div className="max-h-[min(32rem,calc(100vh-14rem))] overflow-y-auto overflow-x-auto">
                 {ledgerLoading ? (
                   <p className="p-4 text-fg-muted">Loading…</p>
                 ) : (
                   <table className="w-full min-w-[900px] text-left text-sm">
-                    <thead className="sticky top-0 z-10 border-b border-bg-modal bg-bg-card text-xs uppercase text-fg-muted shadow-[0_1px_0_0_var(--bg-modal)]">
+                    <thead className="sticky top-0 z-10 border-b border-line bg-bg-card text-xs uppercase text-fg-muted shadow-[0_1px_0_0_var(--bg-modal)]">
                       <tr>
                         <th className="px-2 py-2">Time</th>
                         <th className="px-2 py-2">Ingredient</th>
@@ -1598,7 +1598,7 @@ export const StockModulePage = (): JSX.Element => {
                             Math.abs(r.quantity_change)
                           );
                           return (
-                            <tr key={r.id} className="border-b border-bg-modal/40">
+                            <tr key={r.id} className="border-b border-line/40">
                               <td className="px-2 py-2 text-fg-muted">{formatRelativeLedgerTime(r.created_at)}</td>
                               <td className="px-2 py-2">{r.ingredient_name}</td>
                               <td className="px-2 py-2">
@@ -1673,7 +1673,7 @@ export const StockModulePage = (): JSX.Element => {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-modal p-6 shadow-xl">
             <Dialog.Title className="text-lg font-semibold text-fg-white">
               {categoryDialog?.mode === "add" ? "Add category" : "Rename category"}
             </Dialog.Title>
@@ -1708,7 +1708,7 @@ export const StockModulePage = (): JSX.Element => {
                 <select
                   value={categoryDialogSupplierId}
                   onChange={(e) => setCategoryDialogSupplierId(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm text-fg-white"
+                  className="mt-1 w-full rounded-md border border-line bg-bg-page px-3 py-2 text-sm text-fg-white"
                 >
                   <option value="">No default supplier</option>
                   {supplierOptions.map((supplier) => (
@@ -1748,7 +1748,7 @@ export const StockModulePage = (): JSX.Element => {
       <Dialog.Root open={addOpen} onOpenChange={setAddOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-modal p-6 shadow-xl">
             <Dialog.Title className="text-lg font-semibold text-fg-white">Add New Ingredient</Dialog.Title>
             <div className="mt-4 space-y-3">
               <div>
@@ -1763,7 +1763,7 @@ export const StockModulePage = (): JSX.Element => {
               <div>
                 <Label>Unit</Label>
                 <select
-                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm"
+                  className="mt-1 w-full rounded-md border border-line bg-bg-page px-3 py-2 text-sm"
                   value={newUnit}
                   onChange={(e) => setNewUnit(e.target.value)}
                 >
@@ -1781,7 +1781,7 @@ export const StockModulePage = (): JSX.Element => {
               <div>
                 <Label>Category (optional)</Label>
                 <select
-                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm"
+                  className="mt-1 w-full rounded-md border border-line bg-bg-page px-3 py-2 text-sm"
                   value={newCategoryId}
                   onChange={(e) => setNewCategoryId(e.target.value)}
                 >
@@ -1824,7 +1824,7 @@ export const StockModulePage = (): JSX.Element => {
       <Dialog.Root open={editTarget != null} onOpenChange={(o) => !o && setEditTarget(null)}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-modal p-6 shadow-xl">
             <Dialog.Title className="text-lg font-semibold text-fg-white">Edit Ingredient</Dialog.Title>
             <div className="mt-4 space-y-3">
               <div>
@@ -1834,7 +1834,7 @@ export const StockModulePage = (): JSX.Element => {
               <div>
                 <Label>Unit</Label>
                 <select
-                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm"
+                  className="mt-1 w-full rounded-md border border-line bg-bg-page px-3 py-2 text-sm"
                   value={editUnit}
                   onChange={(e) => setEditUnit(e.target.value)}
                 >
@@ -1852,7 +1852,7 @@ export const StockModulePage = (): JSX.Element => {
               <div>
                 <Label>Category</Label>
                 <select
-                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-page px-3 py-2 text-sm"
+                  className="mt-1 w-full rounded-md border border-line bg-bg-page px-3 py-2 text-sm"
                   value={editCategoryId}
                   onChange={(e) => setEditCategoryId(e.target.value)}
                 >
@@ -1884,7 +1884,7 @@ export const StockModulePage = (): JSX.Element => {
       <Dialog.Root open={inwardTarget != null} onOpenChange={(o) => !o && setInwardTarget(null)}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-bg-modal p-6 shadow-xl">
             <Dialog.Title className="text-lg font-semibold text-fg-white">
               Add Stock — {inwardTarget?.name ?? ""}
             </Dialog.Title>
@@ -1933,7 +1933,7 @@ export const StockModulePage = (): JSX.Element => {
       ) : null}
 
       <Sheet open={historyTarget != null} onOpenChange={(o) => !o && setHistoryTarget(null)}>
-        <SheetContent className="w-full max-w-md overflow-y-auto border-l border-bg-modal bg-bg-page p-4">
+        <SheetContent className="w-full max-w-md overflow-y-auto border-l border-line bg-bg-page p-4">
           <h2 className="text-lg font-semibold text-accent">Stock History — {historyTarget?.name}</h2>
           {historyLoading ? (
             <p className="mt-4 text-fg-muted">Loading…</p>
@@ -1946,7 +1946,7 @@ export const StockModulePage = (): JSX.Element => {
                 const ch = formatStockDisplay(unit, Math.abs(r.quantity_change));
                 const pos = r.quantity_change > 0;
                 return (
-                  <li key={r.id} className="rounded border border-bg-modal p-3 text-sm">
+                  <li key={r.id} className="rounded border border-line p-3 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span
                         className={cn(

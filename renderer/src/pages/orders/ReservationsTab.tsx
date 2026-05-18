@@ -50,6 +50,7 @@ import {
   type BanquetReceiptPrintPayload,
 } from "@renderer/lib/banquet-receipt-html";
 import { downloadBanquetReceiptPdf } from "@renderer/lib/receipt-pdf-download";
+import { outletTodayYmd } from "@renderer/lib/outlet-date";
 
 interface Reservation {
   id: number;
@@ -179,10 +180,6 @@ const STATUS_LABEL: Record<string, string> = {
   COMPLETED: "Completed",
 };
 
-const today = (): string => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
 
 const fmtTime12 = (hhmm: string): string => {
   const m = /^(\d{2}):(\d{2})$/.exec(hhmm);
@@ -247,14 +244,17 @@ export const ReservationsTab = (): JSX.Element => {
   const canManage = permissions.includes("CAN_MANAGE_RESERVATIONS");
   const canManageBanquetBooking = isAdminOrManagerRole(user?.roleName);
   const currencySymbol = useSettingsStore((s) => s.outlet.currencySymbol ?? "₹");
+  const outletTimezone = useSettingsStore((s) => s.outlet.timezone ?? "UTC");
+  const todayYmd = useMemo(() => outletTodayYmd(outletTimezone), [outletTimezone]);
 
   const { showError, showSuccess } = useToast();
   const navigate = useNavigate();
 
-  const [selectedDate, setSelectedDate] = useState<string>(today());
+  const [selectedDate, setSelectedDate] = useState<string>(() => outletTodayYmd(outletTimezone));
+  const isPastSelectedDate = selectedDate < todayYmd;
   const [calendarMonth, setCalendarMonth] = useState<{ y: number; m: number }>(() => {
-    const t = new Date();
-    return { y: t.getFullYear(), m: t.getMonth() };
+    const [y, m] = outletTodayYmd(outletTimezone).split("-").map((x) => Number.parseInt(x, 10));
+    return Number.isFinite(y) && Number.isFinite(m) ? { y, m: m - 1 } : { y: new Date().getFullYear(), m: new Date().getMonth() };
   });
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [upcomingReservations, setUpcomingReservations] = useState<Reservation[]>([]);
@@ -296,43 +296,29 @@ export const ReservationsTab = (): JSX.Element => {
       ]);
       setUpcomingReservations(reservationRes.reservations ?? []);
       setUpcomingBanquets(banquetRes.bookings ?? []);
-      setDatesWithReservations((prev) => {
-        const next = new Set(prev);
-        for (const r of reservationRes.reservations ?? []) {
-          next.add(r.reservation_date);
-        }
-        return next;
-      });
     } catch {
       setUpcomingReservations([]);
       setUpcomingBanquets([]);
     }
   }, [token]);
 
-  // Fetch the full visible month so we can show indicator dots on the mini calendar.
+  // Dates in the visible month that have at least one table reservation or banquet booking.
   const fetchMonthDots = useCallback(async (): Promise<void> => {
     if (!token) return;
-    const last = new Date(calendarMonth.y, calendarMonth.m + 1, 0).getDate();
-    const datesSet = new Set<string>();
+    const from = `${calendarMonth.y}-${String(calendarMonth.m + 1).padStart(2, "0")}-01`;
+    const lastDay = new Date(calendarMonth.y, calendarMonth.m + 1, 0).getDate();
+    const to = `${calendarMonth.y}-${String(calendarMonth.m + 1).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
     try {
-      for (let d = 1; d <= last; d++) {
-        const ymd = `${calendarMonth.y}-${String(calendarMonth.m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-        // Lightweight: only check if the day has any rows. Skip far-future days for perf.
-        if (d % 1 === 0) {
-          // Single bulk attempt — page through API one day at a time would be N reqs. For now,
-          // we only mark today's dot from the day view to keep network usage minimal.
-          // Once a day is selected and has rows, we add the indicator opportunistically.
-        }
-        void ymd;
-      }
-    } finally {
-      setDatesWithReservations((prev) => {
-        const next = new Set(prev);
-        for (const d of datesSet) next.add(d);
-        return next;
-      });
+      const res = await apiGet<{ dates: string[] }>(
+        `/api/reservations/calendar-markers?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+        token
+      );
+      const upcomingOnly = (res.dates ?? []).filter((d) => d >= todayYmd);
+      setDatesWithReservations(new Set(upcomingOnly));
+    } catch {
+      setDatesWithReservations(new Set());
     }
-  }, [token, calendarMonth]);
+  }, [token, calendarMonth, todayYmd]);
 
   useEffect(() => {
     void fetchDay();
@@ -345,18 +331,6 @@ export const ReservationsTab = (): JSX.Element => {
   useEffect(() => {
     void fetchMonthDots();
   }, [fetchMonthDots]);
-
-  // Mark dot for the current selected day if reservations exist after fetch.
-  useEffect(() => {
-    if (reservations.length > 0) {
-      setDatesWithReservations((prev) => {
-        if (prev.has(selectedDate)) return prev;
-        const next = new Set(prev);
-        next.add(selectedDate);
-        return next;
-      });
-    }
-  }, [reservations, selectedDate]);
 
   // Realtime: refresh when any reservation or banquet booking event arrives.
   useEffect(() => {
@@ -389,19 +363,6 @@ export const ReservationsTab = (): JSX.Element => {
       .filter((b) => banquetDateYmd(b.start_time) === selectedDate)
       .sort((a, b) => a.start_time.localeCompare(b.start_time));
   }, [upcomingBanquets, selectedDate]);
-
-  // Reflect days with banquet bookings on the mini calendar dots.
-  useEffect(() => {
-    if (upcomingBanquets.length === 0) return;
-    setDatesWithReservations((prev) => {
-      const next = new Set(prev);
-      for (const b of upcomingBanquets) {
-        const d = banquetDateYmd(b.start_time);
-        if (/^\d{4}-\d{2}-\d{2}$/.test(d)) next.add(d);
-      }
-      return next;
-    });
-  }, [upcomingBanquets]);
 
   const cancelBanquet = async (b: UpcomingBanquetBooking): Promise<void> => {
     if (!token) return;
@@ -460,7 +421,7 @@ export const ReservationsTab = (): JSX.Element => {
   return (
     <div className="flex min-h-0 flex-1 gap-4">
       {/* Mini calendar (left) */}
-      <aside className="flex w-[300px] shrink-0 flex-col gap-3 rounded-xl border border-bg-modal bg-bg-card p-4">
+      <aside className="flex w-[300px] shrink-0 flex-col gap-3 rounded-xl border border-line bg-bg-card p-4">
         <div className="flex items-center justify-between">
           <button
             type="button"
@@ -502,12 +463,12 @@ export const ReservationsTab = (): JSX.Element => {
             const daysInMonth = new Date(calendarMonth.y, calendarMonth.m + 1, 0).getDate();
             const cells: JSX.Element[] = [];
             for (let i = 0; i < firstDow; i++) cells.push(<div key={`pad-${i}`} className="h-9" />);
-            const todayYmd = today();
+            const todayYmdLocal = todayYmd;
             for (let day = 1; day <= daysInMonth; day++) {
               const ymd = `${calendarMonth.y}-${String(calendarMonth.m + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
               const isSelected = ymd === selectedDate;
-              const isToday = ymd === todayYmd;
-              const hasDot = datesWithReservations.has(ymd);
+              const isToday = ymd === todayYmdLocal;
+              const hasDot = ymd >= todayYmdLocal && datesWithReservations.has(ymd);
               cells.push(
                 <button
                   key={ymd}
@@ -539,16 +500,17 @@ export const ReservationsTab = (): JSX.Element => {
           size="sm"
           className="self-start"
           onClick={() => {
-            const t = today();
-            const d = new Date();
-            setCalendarMonth({ y: d.getFullYear(), m: d.getMonth() });
-            setSelectedDate(t);
+            const [y, m] = todayYmd.split("-").map((x) => Number.parseInt(x, 10));
+            if (Number.isFinite(y) && Number.isFinite(m)) {
+              setCalendarMonth({ y, m: m - 1 });
+            }
+            setSelectedDate(todayYmd);
           }}
         >
           Today
         </Button>
 
-        <div className="mt-2 border-t border-bg-modal/60 pt-3">
+        <div className="mt-2 border-t border-line/60 pt-3">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
             Future Bookings
           </h3>
@@ -560,7 +522,7 @@ export const ReservationsTab = (): JSX.Element => {
               <button
                 key={`res-${r.id}`}
                 type="button"
-                className="w-full rounded-md border border-bg-modal bg-bg-page/40 p-2 text-left text-xs hover:border-accent"
+                className="w-full rounded-md border border-line bg-bg-page/40 p-2 text-left text-xs hover:border-accent"
                 onClick={() => {
                   setSelectedDate(r.reservation_date);
                   const [y, m] = r.reservation_date.split("-").map((x) => Number.parseInt(x, 10));
@@ -628,7 +590,7 @@ export const ReservationsTab = (): JSX.Element => {
       </aside>
 
       {/* Day view (right) */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 rounded-xl border border-bg-modal bg-bg-card p-5">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 rounded-xl border border-line bg-bg-card p-5">
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-2xl font-semibold text-fg-yellow">
@@ -646,7 +608,7 @@ export const ReservationsTab = (): JSX.Element => {
               ) : null}
             </p>
           </div>
-          {canManage ? (
+          {canManage && !isPastSelectedDate ? (
             <Button
               type="button"
               size="sm"
@@ -661,7 +623,7 @@ export const ReservationsTab = (): JSX.Element => {
 
         <div className="text-xs uppercase tracking-wide text-fg-muted">Timeline</div>
 
-        <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-bg-modal/60 bg-bg-page/30">
+        <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-line/60 bg-bg-page/30">
           {loading ? (
             <div className="p-8 text-center text-fg-muted">Loading…</div>
           ) : reservations.length === 0 && selectedDayBanquets.length === 0 ? (
@@ -685,6 +647,7 @@ export const ReservationsTab = (): JSX.Element => {
                   <ReservationRow
                     key={`res-${r.id}`}
                     reservation={r}
+                    todayYmd={todayYmd}
                     canManage={canManage}
                     onConfirm={() => void callTransition(r.id, "CONFIRMED")}
                     onCancel={() => setPendingCancel(r)}
@@ -721,6 +684,7 @@ export const ReservationsTab = (): JSX.Element => {
           token={token}
           mode="add"
           defaultDate={selectedDate}
+          minDate={todayYmd}
           onClose={() => setAddOpen(false)}
           onSaved={() => {
             setAddOpen(false);
@@ -816,6 +780,7 @@ export const ReservationsTab = (): JSX.Element => {
 
 const ReservationRow = ({
   reservation,
+  todayYmd,
   canManage,
   onConfirm,
   onCancel,
@@ -825,6 +790,7 @@ const ReservationRow = ({
   onStartOrder,
 }: {
   reservation: Reservation;
+  todayYmd: string;
   canManage: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -839,7 +805,7 @@ const ReservationRow = ({
     const now = new Date();
     return now.getHours() * 60 + now.getMinutes();
   })();
-  const isToday = r.reservation_date === today();
+  const isToday = r.reservation_date === todayYmd;
   const startMins = minutesFromHHMM(r.start_time);
   const minsUntilStart = isToday ? startMins - nowMins : Number.POSITIVE_INFINITY;
   const isUpcoming30 = minsUntilStart > 30;
@@ -850,7 +816,7 @@ const ReservationRow = ({
   const statusOpen = ["PENDING", "CONFIRMED", "LATE"].includes(r.status);
 
   return (
-    <tr className="border-t border-bg-modal/50">
+    <tr className="border-t border-line/50">
       <td className="px-4 py-3 font-mono text-fg-white">{fmtTime12(r.start_time)}</td>
       <td className="px-4 py-3 text-fg-white">{r.guest_name}</td>
       <td className="px-4 py-3">
@@ -929,6 +895,7 @@ const ReservationFormModal = ({
   mode,
   initial,
   defaultDate,
+  minDate,
   onClose,
   onSaved,
 }: {
@@ -936,6 +903,7 @@ const ReservationFormModal = ({
   mode: "add" | "edit";
   initial?: Reservation;
   defaultDate: string;
+  minDate?: string;
   onClose: () => void;
   onSaved: () => void;
 }): JSX.Element => {
@@ -1146,8 +1114,8 @@ const ReservationFormModal = ({
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] flex max-h-[92vh] w-full max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-bg-modal bg-bg-modal shadow-xl">
-          <div className="flex items-center justify-between border-b border-bg-modal/70 p-5">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] flex max-h-[92vh] w-full max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-line bg-bg-modal shadow-xl">
+          <div className="flex items-center justify-between border-b border-line/70 p-5">
             <Dialog.Title className="text-lg font-semibold text-fg-yellow">
               {mode === "add" ? "Add reservation" : `Edit reservation — ${initial?.guest_name ?? ""}`}
             </Dialog.Title>
@@ -1218,6 +1186,7 @@ const ReservationFormModal = ({
                     <DatePicker
                       value={reservationDate}
                       onChange={setReservationDate}
+                      min={mode === "add" ? minDate : undefined}
                       placeholder="Reservation date"
                     />
                   </div>
@@ -1296,7 +1265,7 @@ const ReservationFormModal = ({
                           "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
                           active
                             ? "border-accent bg-accent text-bg-page"
-                            : "border-bg-modal bg-bg-card text-fg-muted hover:border-accent hover:text-fg-white"
+                            : "border-line bg-bg-card text-fg-muted hover:border-accent hover:text-fg-white"
                         )}
                       >
                         {opt.label}
@@ -1305,7 +1274,7 @@ const ReservationFormModal = ({
                   })}
                 </div>
 
-                <div className="mt-3 max-h-72 overflow-y-auto rounded-lg border border-bg-modal/60 bg-bg-page/40 p-3">
+                <div className="mt-3 max-h-72 overflow-y-auto rounded-lg border border-line/60 bg-bg-page/40 p-3">
                   {slots.length === 0 ? (
                     <p className="py-6 text-center text-sm text-fg-muted">Loading availability…</p>
                   ) : Object.keys(slotsByHour).length === 0 ? (
@@ -1318,7 +1287,7 @@ const ReservationFormModal = ({
                       .map((hour, idx, arr) => (
                         <div
                           key={hour}
-                          className={cn("py-2", idx < arr.length - 1 ? "border-b border-bg-modal/30" : "")}
+                          className={cn("py-2", idx < arr.length - 1 ? "border-b border-line/30" : "")}
                         >
                           <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
                             {fmtTime12(`${hour}:00`).replace(":00 ", " ").trim()}
@@ -1337,8 +1306,8 @@ const ReservationFormModal = ({
                                     selected
                                       ? "border-accent bg-accent text-bg-page shadow-sm shadow-accent/30"
                                       : s.is_available
-                                      ? "border-bg-modal bg-bg-card text-fg-white hover:-translate-y-px hover:border-accent hover:bg-bg-card/80"
-                                      : "cursor-not-allowed border-bg-modal/60 bg-bg-card/40 text-fg-muted/60 line-through"
+                                      ? "border-line bg-bg-card text-fg-white hover:-translate-y-px hover:border-accent hover:bg-bg-card/80"
+                                      : "cursor-not-allowed border-line/60 bg-bg-card/40 text-fg-muted/60 line-through"
                                   )}
                                   onClick={() => s.is_available && setStartTime(s.time)}
                                 >
@@ -1358,7 +1327,7 @@ const ReservationFormModal = ({
               <div>
                 <Label className="text-fg-muted">Special requests (optional)</Label>
                 <textarea
-                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white placeholder:text-fg-muted focus:outline-none focus:ring-2 focus:ring-accent"
+                  className="mt-1 w-full rounded-md border border-line bg-bg-card px-3 py-2 text-sm text-fg-white placeholder:text-fg-muted focus:outline-none focus:ring-2 focus:ring-accent"
                   rows={2}
                   value={specialRequests}
                   onChange={(e) => setSpecialRequests(e.target.value)}
@@ -1379,7 +1348,7 @@ const ReservationFormModal = ({
                         "rounded-md border px-3 py-1.5 text-xs font-medium",
                         activeFloorId === f.id
                           ? "border-accent bg-accent/10 text-fg-white"
-                          : "border-bg-modal bg-bg-card text-fg-muted hover:text-fg-white"
+                          : "border-line bg-bg-card text-fg-muted hover:text-fg-white"
                       )}
                       onClick={() => setActiveFloorId(f.id)}
                     >
@@ -1402,7 +1371,7 @@ const ReservationFormModal = ({
                           "flex flex-col items-center justify-center rounded-md border-2 p-3 text-sm transition-colors",
                           selected
                             ? "border-fg-blue bg-fg-blue/10 text-fg-white"
-                            : "border-bg-modal bg-bg-card text-fg-muted hover:border-accent hover:text-fg-white"
+                            : "border-line bg-bg-card text-fg-muted hover:border-accent hover:text-fg-white"
                         )}
                         onClick={() => setTableId(selected ? null : t.id)}
                       >
@@ -1415,7 +1384,7 @@ const ReservationFormModal = ({
               </div>
             </section>
           </div>
-          <div className="flex items-center justify-end gap-2 border-t border-bg-modal/70 p-4">
+          <div className="flex items-center justify-end gap-2 border-t border-line/70 p-4">
             <Button type="button" variant="secondary" onClick={onClose}>
               Cancel
             </Button>
@@ -1473,7 +1442,7 @@ const BanquetRow = ({
     : { label: "Unpaid", cls: "bg-fg-red/15 text-fg-red" };
 
   return (
-    <tr className="border-t border-bg-modal/50 bg-fg-yellow/5">
+    <tr className="border-t border-line/50 bg-fg-yellow/5">
       <td className="px-4 py-3 font-mono text-fg-white">
         <span className="inline-flex items-center gap-2">
           <PartyPopper className="h-4 w-4 text-fg-yellow" />
@@ -1831,7 +1800,7 @@ const BanquetBookingEditModal = ({
           <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
             <Dialog.Portal>
               <Dialog.Overlay className="fixed inset-0 z-[90] bg-bg-modal/70" />
-              <Dialog.Content className="fixed left-1/2 top-1/2 z-[100] flex w-full max-w-sm -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2 rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-2xl">
+              <Dialog.Content className="fixed left-1/2 top-1/2 z-[100] flex w-full max-w-sm -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2 rounded-lg border border-line bg-bg-modal p-6 shadow-2xl">
                 <Loader2 className="h-5 w-5 animate-spin text-fg-muted" />
                 <p className="text-sm text-fg-muted">Loading payment details…</p>
               </Dialog.Content>
@@ -1846,8 +1815,8 @@ const BanquetBookingEditModal = ({
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] flex max-h-[92vh] w-full max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-bg-modal bg-bg-modal shadow-xl">
-          <div className="flex items-center justify-between border-b border-bg-modal/70 p-5">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] flex max-h-[92vh] w-full max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-line bg-bg-modal shadow-xl">
+          <div className="flex items-center justify-between border-b border-line/70 p-5">
             <Dialog.Title className="text-lg font-semibold text-fg-yellow">
               {readOnly ? "Banquet booking" : "Edit banquet booking"} — {booking.banquet_name}
             </Dialog.Title>
@@ -1969,7 +1938,7 @@ const BanquetBookingEditModal = ({
               <div>
                 <Label className="text-fg-muted">Notes</Label>
                 <textarea
-                  className="mt-1 w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white placeholder:text-fg-muted focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-60"
+                  className="mt-1 w-full rounded-md border border-line bg-bg-card px-3 py-2 text-sm text-fg-white placeholder:text-fg-muted focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-60"
                   rows={3}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
@@ -1979,7 +1948,7 @@ const BanquetBookingEditModal = ({
               </div>
             </section>
 
-            <section className="space-y-3 rounded-md border border-bg-modal/70 bg-bg-card/40 p-4">
+            <section className="space-y-3 rounded-md border border-line/70 bg-bg-card/40 p-4">
               <div className="flex items-center justify-between gap-3">
                 <h3 className="text-xs uppercase tracking-wide text-fg-muted">Payment</h3>
                 {!readOnly && !isCancelled && outstandingPaise > 0 && totalAmountPaise > 0 ? (
@@ -2018,13 +1987,13 @@ const BanquetBookingEditModal = ({
                   ) : null}
                 </div>
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="rounded-md border border-bg-modal/70 bg-bg-page/40 px-3 py-2">
+                  <div className="rounded-md border border-line/70 bg-bg-page/40 px-3 py-2">
                     <div className="text-[10px] uppercase tracking-wide text-fg-muted">Paid</div>
                     <div className="text-sm font-semibold text-fg-green">
                       {formatMoney(currencySymbol, paidSoFarPaise)}
                     </div>
                   </div>
-                  <div className="rounded-md border border-bg-modal/70 bg-bg-page/40 px-3 py-2">
+                  <div className="rounded-md border border-line/70 bg-bg-page/40 px-3 py-2">
                     <div className="text-[10px] uppercase tracking-wide text-fg-muted">Outstanding</div>
                     <div
                       className={cn(
@@ -2038,8 +2007,8 @@ const BanquetBookingEditModal = ({
                 </div>
               </div>
 
-              <div className="rounded-md border border-bg-modal/70 bg-bg-page/30">
-                <div className="grid grid-cols-[110px_1fr_120px_120px_72px] items-center gap-2 border-b border-bg-modal/60 px-3 py-2 text-[10px] uppercase tracking-wide text-fg-muted">
+              <div className="rounded-md border border-line/70 bg-bg-page/30">
+                <div className="grid grid-cols-[110px_1fr_120px_120px_72px] items-center gap-2 border-b border-line/60 px-3 py-2 text-[10px] uppercase tracking-wide text-fg-muted">
                   <div>Receipt</div>
                   <div>Issued</div>
                   <div>Mode</div>
@@ -2057,7 +2026,7 @@ const BanquetBookingEditModal = ({
                     <div
                       key={r.id}
                       className={cn(
-                        "grid grid-cols-[110px_1fr_120px_120px_72px] items-center gap-2 border-b border-bg-modal/40 px-3 py-2 text-xs text-fg-white last:border-b-0 transition-colors",
+                        "grid grid-cols-[110px_1fr_120px_120px_72px] items-center gap-2 border-b border-line/40 px-3 py-2 text-xs text-fg-white last:border-b-0 transition-colors",
                         flashReceiptId === r.id ? "bg-fg-green/15" : ""
                       )}
                     >
@@ -2107,7 +2076,7 @@ const BanquetBookingEditModal = ({
               ) : null}
             </section>
           </div>
-          <div className="flex items-center justify-end gap-2 border-t border-bg-modal/70 p-4">
+          <div className="flex items-center justify-end gap-2 border-t border-line/70 p-4">
             <Button type="button" variant="secondary" onClick={onClose}>
               {readOnly ? "Close" : "Cancel"}
             </Button>
@@ -2239,15 +2208,15 @@ const RecordBanquetPaymentModal = ({
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[90] bg-bg-modal/70" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[100] flex w-full max-w-md -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-bg-modal bg-bg-modal shadow-2xl">
-          <div className="flex items-center justify-between border-b border-bg-modal/70 p-5">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[100] flex w-full max-w-md -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-line bg-bg-modal shadow-2xl">
+          <div className="flex items-center justify-between border-b border-line/70 p-5">
             <Dialog.Title className="text-base font-semibold text-fg-yellow">Record payment</Dialog.Title>
             <Button type="button" size="icon" variant="ghost" aria-label="Close" onClick={onClose}>
               <X className="h-5 w-5" />
             </Button>
           </div>
           <div className="space-y-4 p-5">
-            <div className="grid grid-cols-2 gap-2 rounded-md border border-bg-modal/70 bg-bg-card/40 p-3 text-xs">
+            <div className="grid grid-cols-2 gap-2 rounded-md border border-line/70 bg-bg-card/40 p-3 text-xs">
               <div>
                 <div className="text-[10px] uppercase text-fg-muted">Outstanding</div>
                 <div className="text-sm font-semibold text-fg-yellow">
@@ -2303,7 +2272,7 @@ const RecordBanquetPaymentModal = ({
             <div>
               <Label className="text-fg-muted">Payment mode *</Label>
               <select
-                className="mt-1 w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white focus:outline-none focus:ring-2 focus:ring-accent"
+                className="mt-1 w-full rounded-md border border-line bg-bg-card px-3 py-2 text-sm text-fg-white focus:outline-none focus:ring-2 focus:ring-accent"
                 value={paymentModeId}
                 onChange={(e) => setPaymentModeId(e.target.value)}
               >
@@ -2321,7 +2290,7 @@ const RecordBanquetPaymentModal = ({
             <div>
               <Label className="text-fg-muted">Notes</Label>
               <textarea
-                className="mt-1 w-full rounded-md border border-bg-modal bg-bg-card px-3 py-2 text-sm text-fg-white placeholder:text-fg-muted focus:outline-none focus:ring-2 focus:ring-accent"
+                className="mt-1 w-full rounded-md border border-line bg-bg-card px-3 py-2 text-sm text-fg-white placeholder:text-fg-muted focus:outline-none focus:ring-2 focus:ring-accent"
                 rows={2}
                 value={paymentNotes}
                 onChange={(e) => setPaymentNotes(e.target.value)}
@@ -2329,7 +2298,7 @@ const RecordBanquetPaymentModal = ({
               />
             </div>
           </div>
-          <div className="flex items-center justify-end gap-2 border-t border-bg-modal/70 p-4">
+          <div className="flex items-center justify-end gap-2 border-t border-line/70 p-4">
             <Button type="button" variant="secondary" onClick={onClose}>
               Cancel
             </Button>

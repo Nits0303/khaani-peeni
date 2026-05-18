@@ -61,7 +61,7 @@ const moneyFromPaise = (v: unknown): string => {
 const diffClass = (a: unknown, b: unknown): string =>
   JSON.stringify(a) !== JSON.stringify(b)
     ? "rounded border border-fg-yellow/50 bg-fg-yellow/10"
-    : "rounded border border-bg-modal bg-bg-card";
+    : "rounded border border-line bg-bg-card";
 
 const formatConnDuration = (connectedAtMs: number, nowMs: number): string => {
   const sec = Math.max(0, Math.floor((nowMs - connectedAtMs) / 1000));
@@ -317,7 +317,7 @@ export const SystemConfigurationSection = (): JSX.Element => {
       )}
 
       {canSettings ? (
-        <div className="mt-10 max-w-2xl space-y-4 rounded-xl border border-bg-modal bg-bg-card/40 p-5">
+        <div className="mt-10 max-w-2xl space-y-4 rounded-xl border border-line bg-bg-card/40 p-5">
           <h2 className="text-base font-semibold text-fg-yellow">LAN access</h2>
           <p className="text-sm text-fg-muted">
             Other devices on the same network can access khaani-peeni at:
@@ -371,7 +371,7 @@ export const SystemConfigurationSection = (): JSX.Element => {
                 {syncStatus.connected_devices.map((d) => (
                   <li
                     key={d.socket_id}
-                    className="flex flex-wrap justify-between gap-2 rounded-md border border-bg-modal/60 bg-bg-modal/30 px-3 py-2"
+                    className="flex flex-wrap justify-between gap-2 rounded-md border border-line/60 bg-bg-modal/30 px-3 py-2"
                   >
                     <span className="font-mono text-fg-white">{d.device_id_short}…</span>
                     <span>{d.user_name}</span>
@@ -410,7 +410,7 @@ export const SystemConfigurationSection = (): JSX.Element => {
               return (
                 <li
                   key={c.conflict_id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-bg-modal bg-bg-card/50 px-3 py-2 text-sm"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-bg-card/50 px-3 py-2 text-sm"
                 >
                   <div className="min-w-0">
                     <p className="font-medium text-fg-white">
@@ -444,7 +444,7 @@ export const SystemConfigurationSection = (): JSX.Element => {
       <Dialog.Root open={detailConflict != null} onOpenChange={(o) => !o && setDetailConflict(null)}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-bg-modal/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[90vh] w-full max-w-4xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-bg-modal bg-bg-modal p-6 shadow-xl focus:outline-none">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[80] max-h-[90vh] w-full max-w-4xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-line bg-bg-modal p-6 shadow-xl focus:outline-none">
             <Dialog.Title className="text-lg font-semibold text-fg-white">Conflict resolution</Dialog.Title>
             {detailConflict ? (
               <div className="mt-4 text-sm text-fg-muted">
@@ -462,12 +462,12 @@ export const SystemConfigurationSection = (): JSX.Element => {
                     const aDisp = ka === "total_amount" ? moneyFromPaise(va) : String(va ?? "—");
                     const bDisp = kb === "total_amount" ? moneyFromPaise(vb) : String(vb ?? "—");
                     return (
-                      <div className="grid grid-cols-[1fr_auto_1fr] gap-0 border-b border-bg-modal/40 py-2 text-xs">
+                      <div className="grid grid-cols-[1fr_auto_1fr] gap-0 border-b border-line/40 py-2 text-xs">
                         <div className={cn("p-2", diffClass(va, vb))}>
                           <span className="text-fg-muted">{label}</span>
                           <p className="font-mono text-fg-white">{aDisp}</p>
                         </div>
-                        <div className="flex items-center justify-center border-x border-bg-modal/40 px-1 text-fg-muted">
+                        <div className="flex items-center justify-center border-x border-line/40 px-1 text-fg-muted">
                           │
                         </div>
                         <div className={cn("p-2", diffClass(va, vb))}>
@@ -478,7 +478,7 @@ export const SystemConfigurationSection = (): JSX.Element => {
                     );
                   };
                   return (
-                    <div className="grid grid-cols-2 gap-0 divide-x divide-bg-modal/60 rounded-lg border border-bg-modal">
+                    <div className="grid grid-cols-2 gap-0 divide-x divide-line/60 rounded-lg border border-line">
                       <div className="bg-bg-card/50 p-3">
                         <h3 className="text-sm font-semibold text-fg-yellow">Version A</h3>
                         <p className="text-xs text-fg-muted">Device {(detailConflict.payload?.version_a?.device_id ?? "?").slice(0, 8)}…</p>
